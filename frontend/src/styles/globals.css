@@ -1,0 +1,605 @@
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --quest-app-bg: #0a0a0a;
+  --quest-text: #fafafa;
+  --quest-muted: #737373;
+  --quest-border: rgba(255, 255, 255, 0.08);
+  --quest-border-strong: rgba(255, 255, 255, 0.12);
+  --quest-surface: rgba(255, 255, 255, 0.05);
+  --quest-surface-strong: rgba(255, 255, 255, 0.08);
+  --quest-panel-muted: rgba(255, 255, 255, 0.04);
+  --quest-pill-bg: rgba(255, 255, 255, 0.07);
+  --quest-accent: #3b82f6;
+  --quest-accent-muted: rgba(59, 130, 246, 0.25);
+  --quest-shadow:
+    0 4px 24px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --quest-input-bg: rgba(0, 0, 0, 0.3);
+  --quest-overlay:
+    radial-gradient(circle at top, rgba(59, 130, 246, 0.08), transparent 40%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0.5) 70%);
+  --quest-body-bg:
+    radial-gradient(circle at top, rgba(59, 130, 246, 0.06), transparent 35%),
+    linear-gradient(180deg, #0a0a0a 0%, #111111 100%);
+  --quest-sheet-card-bg: rgba(255, 255, 255, 0.055);
+  --quest-sheet-card-border: rgba(255, 255, 255, 0.1);
+  --quest-sheet-inner-bg: rgba(0, 0, 0, 0.28);
+  --quest-sheet-shadow: 0 10px 36px rgba(0, 0, 0, 0.38);
+  --quest-sheet-hero-gradient: linear-gradient(
+    145deg,
+    rgba(59, 130, 246, 0.2),
+    rgba(14, 18, 26, 0.92)
+  );
+  --quest-explore-pill-off: rgba(255, 255, 255, 0.07);
+  --quest-fullscreen-bg: var(--quest-app-bg);
+  --quest-bg: #0c1222;
+}
+
+html[data-quest-theme="light"] {
+  color-scheme: light;
+  --quest-app-bg: #f1f5f9;
+  --quest-text: #0a0a0a;
+  --quest-muted: #525252;
+  --quest-border: rgba(0, 0, 0, 0.08);
+  --quest-border-strong: rgba(0, 0, 0, 0.12);
+  --quest-surface: rgba(255, 255, 255, 0.9);
+  --quest-surface-strong: rgba(255, 255, 255, 0.95);
+  --quest-panel-muted: rgba(0, 0, 0, 0.03);
+  --quest-pill-bg: rgba(0, 0, 0, 0.04);
+  --quest-accent: #2563eb;
+  --quest-accent-muted: rgba(37, 99, 235, 0.15);
+  --quest-shadow:
+    0 4px 24px rgba(0, 0, 0, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --quest-input-bg: rgba(0, 0, 0, 0.03);
+  --quest-overlay:
+    radial-gradient(circle at top, rgba(59, 130, 246, 0.06), transparent 40%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.3), transparent 70%);
+  --quest-body-bg:
+    radial-gradient(circle at top, rgba(59, 130, 246, 0.04), transparent 35%),
+    linear-gradient(180deg, #f1f5f9 0%, #e2e8f0 100%);
+  --quest-sheet-card-bg: #ffffff;
+  --quest-sheet-card-border: rgba(15, 23, 42, 0.1);
+  --quest-sheet-inner-bg: #e8edf3;
+  --quest-sheet-shadow: 0 4px 22px rgba(15, 23, 42, 0.07);
+  --quest-sheet-hero-gradient: linear-gradient(
+    165deg,
+    rgba(37, 99, 235, 0.09) 0%,
+    #ffffff 48%,
+    #f1f5f9 100%
+  );
+  --quest-explore-pill-off: rgba(15, 23, 42, 0.06);
+  --quest-chrome-bg: rgba(51, 65, 85, 0.94);
+  --quest-chrome-border: rgba(255, 255, 255, 0.1);
+  --quest-chrome-input: rgba(255, 255, 255, 0.12);
+  --quest-fullscreen-bg: #f1f5f9;
+  --quest-bg: #ffffff;
+}
+
+.quest-sheet-hero {
+  border-radius: 1rem;
+  border: 1px solid var(--quest-sheet-card-border);
+  background: var(--quest-sheet-hero-gradient);
+  box-shadow: var(--quest-sheet-shadow);
+}
+
+html[data-quest-theme="light"] .quest-top-chrome {
+  --quest-text: #f8fafc;
+  --quest-muted: #94a3b8;
+  --quest-app-bg: rgba(51, 65, 85, 0.98);
+  background: var(--quest-chrome-bg) !important;
+  border: 1px solid var(--quest-chrome-border) !important;
+  box-shadow: 0 6px 28px rgba(15, 23, 42, 0.22);
+}
+
+html[data-quest-theme="light"] .quest-top-chrome input.quest-top-chrome-search {
+  background: var(--quest-chrome-input) !important;
+  color: #f8fafc !important;
+}
+
+html[data-quest-theme="light"] .quest-top-chrome input.quest-top-chrome-search::placeholder {
+  color: rgba(248, 250, 252, 0.45);
+}
+
+html[data-quest-theme="light"] .quest-dock {
+  background: var(--quest-chrome-bg) !important;
+  border: 1px solid var(--quest-chrome-border) !important;
+  box-shadow: 0 10px 36px rgba(15, 23, 42, 0.28);
+}
+
+html[data-quest-theme="light"] .quest-dock .quest-tab {
+  color: rgba(248, 250, 252, 0.55);
+}
+
+html[data-quest-theme="light"] .quest-dock .quest-tab-active {
+  background: rgba(59, 130, 246, 0.35);
+  color: #f8fafc;
+  border-color: transparent;
+}
+
+html[data-quest-theme="light"] .quest-fullscreen-header-btn:hover {
+  background: rgba(15, 23, 42, 0.08) !important;
+}
+
+html,
+body,
+#__next {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family:
+    "SF Pro Display",
+    "SF Pro Text",
+    ui-sans-serif,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  background: var(--quest-body-bg);
+  color: var(--quest-text);
+  letter-spacing: -0.012em;
+  transition:
+    background 240ms ease,
+    color 200ms ease;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.maplibregl-ctrl-logo,
+.maplibregl-ctrl-attrib-button {
+  opacity: 0.82;
+}
+
+.maplibregl-ctrl-group {
+  border-radius: 16px !important;
+  overflow: hidden;
+  border: 1px solid var(--quest-border) !important;
+  background: var(--quest-surface-strong) !important;
+  box-shadow: var(--quest-shadow) !important;
+}
+
+.maplibregl-ctrl button {
+  background: transparent !important;
+}
+
+.maplibregl-ctrl button span {
+  filter: invert(0.95);
+}
+
+html[data-quest-theme="light"] .maplibregl-ctrl button span {
+  filter: invert(0.15);
+}
+
+.quest-shell {
+  color: var(--quest-text);
+}
+
+.quest-map-vignette {
+  background: var(--quest-overlay);
+}
+
+.quest-map-vignette--ghost {
+  background:
+    radial-gradient(ellipse 100% 70% at 50% 35%, rgba(139, 92, 246, 0.2), transparent 55%),
+    linear-gradient(185deg, rgba(76, 29, 149, 0.28) 0%, transparent 42%, rgba(49, 46, 129, 0.22) 100%),
+    var(--quest-overlay);
+}
+
+.quest-glass,
+.quest-glass-strong,
+.quest-chip,
+.quest-dock {
+  border: none;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(32px);
+  -webkit-backdrop-filter: blur(32px);
+  border-radius: 20px;
+}
+
+.quest-glass {
+  background: var(--quest-surface);
+}
+
+.quest-glass-strong {
+  background: var(--quest-surface-strong);
+  border-radius: 24px;
+}
+
+.quest-chip {
+  background: var(--quest-panel-muted);
+}
+
+.quest-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 14px;
+  border: 1px solid var(--quest-border);
+  background: var(--quest-pill-bg);
+  padding: 0.35rem 0.6rem;
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--quest-text);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.quest-pill-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 12px;
+  border: 1px solid var(--quest-border);
+  background: var(--quest-pill-bg);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--quest-text);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.quest-glass-compact {
+  border: 1px solid var(--quest-border);
+  background: rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border-radius: 16px;
+}
+
+.quest-icon-compact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--quest-text);
+  transition: all 150ms ease;
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.quest-icon-compact:hover {
+  background: var(--quest-panel-muted);
+}
+
+.quest-icon-compact-active {
+  border-color: var(--quest-accent-muted);
+  background: var(--quest-accent-muted);
+  color: var(--quest-accent);
+}
+
+.quest-select-compact {
+  outline: none;
+  cursor: pointer;
+}
+
+.quest-select-compact:focus {
+  outline: none;
+}
+
+.quest-kicker {
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--quest-muted);
+}
+
+.quest-input {
+  min-height: 3rem;
+  border-radius: 18px;
+  border: 1px solid transparent;
+  background: var(--quest-input-bg);
+  color: var(--quest-text);
+  transition:
+    border-color 180ms ease,
+    background 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.quest-input:focus {
+  border-color: var(--quest-accent-muted);
+  box-shadow: 0 0 0 1px var(--quest-accent-muted);
+}
+
+.quest-input:focus-visible {
+  outline: 2px solid var(--quest-accent);
+  outline-offset: 2px;
+}
+
+.quest-primary,
+.quest-secondary,
+.quest-icon-button,
+.quest-tab {
+  transition:
+    transform 180ms ease,
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+.quest-primary,
+.quest-secondary {
+  display: inline-flex;
+  min-height: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: none;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.quest-primary {
+  background: var(--quest-accent-muted);
+  border-color: var(--quest-accent);
+  color: var(--quest-accent);
+}
+
+html[data-quest-theme="light"] .quest-primary {
+  background: var(--quest-accent-muted);
+  border-color: var(--quest-accent);
+  color: var(--quest-accent);
+}
+
+.quest-secondary {
+  background: var(--quest-panel-muted);
+  color: var(--quest-text);
+}
+
+.quest-primary:disabled,
+.quest-secondary:disabled {
+  opacity: 0.56;
+}
+
+.quest-primary:hover,
+.quest-secondary:hover,
+.quest-icon-button:hover,
+.quest-tab:hover {
+  transform: translateY(-1px);
+}
+
+.quest-icon-button {
+  display: inline-flex;
+  height: 2.5rem;
+  width: 2.5rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--quest-text);
+}
+
+.quest-icon-button-active {
+  border-color: var(--quest-accent-muted);
+  background: var(--quest-accent-muted);
+  color: var(--quest-accent);
+}
+
+.quest-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: calc(100vw - 1.5rem);
+  overflow-x: auto;
+  padding: 8px 10px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.06);
+  border: none;
+  backdrop-filter: blur(32px);
+  -webkit-backdrop-filter: blur(32px);
+  scrollbar-width: none;
+}
+
+.quest-dock::-webkit-scrollbar {
+  display: none;
+}
+
+.quest-tab {
+  display: inline-flex;
+  min-width: 3.5rem;
+  min-height: 44px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  border-radius: 14px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: var(--quest-muted);
+}
+
+.quest-tab-active {
+  border-color: transparent;
+  background: var(--quest-accent-muted);
+  color: var(--quest-accent);
+}
+
+.quest-primary:focus-visible,
+.quest-secondary:focus-visible,
+.quest-tab:focus-visible,
+.quest-icon-compact:focus-visible,
+.quest-pill-compact:focus-visible {
+  outline: 2px solid var(--quest-accent);
+  outline-offset: 2px;
+}
+
+.quest-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--quest-accent-muted) transparent;
+}
+
+.quest-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.quest-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--quest-accent-muted);
+}
+
+.quest-player-marker {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 0 0 10px rgba(56, 178, 172, 0.12),
+    0 12px 28px rgba(0, 0, 0, 0.22);
+}
+
+.quest-player-marker-core {
+  background:
+    radial-gradient(circle at 30% 30%, #ffffff, #66d7cd 44%, rgba(102, 215, 205, 0.14) 72%);
+}
+
+.quest-player-marker-ghost {
+  border-color: rgba(199, 252, 255, 0.95);
+  background-color: #26184c;
+  box-shadow:
+    0 0 0 10px rgba(147, 108, 255, 0.22),
+    0 12px 28px rgba(31, 20, 62, 0.42);
+}
+
+html[data-quest-theme="light"] .quest-player-marker {
+  border-color: rgba(8, 43, 56, 0.86);
+  box-shadow:
+    0 0 0 10px rgba(58, 185, 198, 0.14),
+    0 12px 28px rgba(18, 81, 90, 0.12);
+}
+
+html[data-quest-theme="light"] .quest-player-marker-core {
+  background:
+    radial-gradient(circle at 30% 30%, #ffffff, #3ab9c6 44%, rgba(58, 185, 198, 0.16) 72%);
+}
+
+html[data-quest-theme="light"] .quest-player-marker-ghost {
+  border-color: rgba(34, 16, 88, 0.92);
+  box-shadow:
+    0 0 0 10px rgba(127, 95, 239, 0.22),
+    0 12px 28px rgba(82, 66, 149, 0.2);
+}
+
+.quest-scanline {
+  position: relative;
+  overflow: hidden;
+}
+
+.quest-scanline::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(111, 193, 255, 0.045) 42%,
+    transparent 100%
+  );
+  transform: translateY(-100%);
+  animation: scanline 5.4s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes scanline {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes panelRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.panel-rise {
+  animation: panelRise 300ms ease-out;
+}
+
+.quest-skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  z-index: 100;
+}
+
+.quest-skip-link:focus {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 0.5rem);
+  left: 1rem;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow: visible;
+  clip: auto;
+  background: var(--quest-surface-strong);
+  color: var(--quest-text);
+  border: 1px solid var(--quest-border);
+  border-radius: 12px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  box-shadow: var(--quest-shadow);
+}
+
+@media (max-width: 640px) {
+  .quest-dock {
+    width: calc(100vw - 1.5rem);
+    justify-content: space-between;
+    gap: 0.1rem;
+  }
+
+  .quest-tab {
+    min-width: 3rem;
+    min-height: 44px;
+    padding-inline: 0.5rem;
+  }
+
+  .quest-icon-button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

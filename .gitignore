@@ -1,0 +1,14 @@
+node_modules
+.next
+.next.bak*
+dist
+coverage
+.env
+.env.local
+*.log
+output
+.playwright-cli
+playwright-report
+test-results
+npm-debug.log*
+.DS_Store
