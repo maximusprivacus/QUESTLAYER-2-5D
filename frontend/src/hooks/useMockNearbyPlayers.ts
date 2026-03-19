@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
+import { DEMO_PLAYERS } from "../game/demoPlayers";
 import type { MapPlayerPresence, ZoneSummary } from "../game/types";
+import { isGhostLayer } from "../layers/registry";
 import { avatarPlaceholderUrl } from "../utils/placeholders";
 import { offsetCoordinates } from "../utils/geo";
 
@@ -31,7 +33,7 @@ function buildMockPlayers(zones: ZoneSummary[], activeLayerId: string): MockPlay
     )
     .slice(0, Math.min(10, zones.length));
 
-  const count = Math.min(activeLayerId === "ghost" ? 8 : 6, candidates.length);
+  const count = Math.min(isGhostLayer(activeLayerId) ? 8 : 6, candidates.length);
 
   return Array.from({ length: count }, (_, index) => {
     const zone = candidates[index % candidates.length];
@@ -47,11 +49,16 @@ function buildMockPlayers(zones: ZoneSummary[], activeLayerId: string): MockPlay
 
     return {
       playerId: `${activeLayerId}-mock-${index + 1}`,
-      nickname: `Wanderer ${index + 1}`,
+      walletAddress: DEMO_PLAYERS[index % DEMO_PLAYERS.length]?.walletAddress ?? null,
+      nickname: DEMO_PLAYERS[index % DEMO_PLAYERS.length]?.nickname ?? `Wanderer ${index + 1}`,
       latitude: start.latitude,
       longitude: start.longitude,
       heading: ((phaseOffset * 180) / Math.PI + 360) % 360,
       pulse: 0.55,
+      avatarImageUrl:
+        DEMO_PLAYERS[index % DEMO_PLAYERS.length]?.walletAddress != null
+          ? avatarPlaceholderUrl(DEMO_PLAYERS[index % DEMO_PLAYERS.length].walletAddress)
+          : null,
       anchorLatitude: zone.latitude,
       anchorLongitude: zone.longitude,
       orbitRadiusMeters,
@@ -106,6 +113,7 @@ export function useMockNearbyPlayers(zones: ZoneSummary[], activeLayerId: string
 
   return players.map<MapPlayerPresence>((player) => ({
     playerId: player.playerId,
+    walletAddress: player.walletAddress,
     nickname: player.nickname,
     latitude: player.latitude,
     longitude: player.longitude,

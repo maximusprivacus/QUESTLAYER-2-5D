@@ -69,8 +69,8 @@ export function PanelFrame({
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-[color:var(--quest-border)] bg-white/5 text-[color:var(--quest-muted)] transition hover:bg-white/10 hover:text-[color:var(--quest-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--quest-accent)]"
               aria-label={closeLabel}
             >
-              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M18 6 6 18M6 6l12 12" />
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M17.3 5.3a1 1 0 0 1 1.4 1.4L13.41 12l5.3 5.3a1 1 0 0 1-1.42 1.4L12 13.41l-5.3 5.3a1 1 0 1 1-1.4-1.42L10.59 12l-5.3-5.3a1 1 0 0 1 1.42-1.4L12 10.59l5.3-5.3Z" />
               </svg>
             </button>
           ) : null}

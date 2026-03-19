@@ -33,18 +33,31 @@ import type {
 } from "../game/types";
 import { useSimulationController } from "../hooks/useSimulationController";
 import { useMockNearbyPlayers } from "../hooks/useMockNearbyPlayers";
+import { GhostLayerHub } from "../layers/ghost/GhostLayerHub";
+import { GhostPoiSheet } from "../layers/ghost/components/GhostPoiSheet";
+import { GhostProfileSummaryCard } from "../layers/ghost/components/GhostProfileSummaryCard";
+import { GhostQuestInlineSummary } from "../layers/ghost/components/GhostQuestInlineSummary";
+import { GHOST_FEATURE_FLAGS } from "../layers/ghost/featureFlags";
+import { useGhostLayerState } from "../layers/ghost/useGhostLayerState";
+import { getLayerExtension, isGhostLayer } from "../layers/registry";
 import { QuestMap } from "../map/QuestMap";
 import type { QuestLayerTheme } from "../map/mapStyle";
 import { apiRequest } from "../utils/api";
 import { avatarPlaceholderUrl, questThumbPlaceholderUrl, zoneCoverPlaceholderUrl } from "../utils/placeholders";
-import { distanceMeters } from "../utils/geo";
+import { distanceMeters, pointInRing, parsePolygonRing } from "../utils/geo";
 import { decryptMessage, encryptMessage } from "../utils/messageCrypto";
 import { generateWalletAddress } from "../utils/wallet";
 import { BottomSheet } from "./BottomSheet";
-import { FullscreenSheet } from "./FullscreenSheet";
 import { PanelFrame } from "./PanelFrame";
 import { QuestDetailView } from "./QuestDetailView";
 import { StatChip } from "./StatChip";
+import {
+  buildGhostQuestInputSignature,
+  buildGhostZoneInputSignature,
+  buildQuestMapExtensions,
+  filterSelectableLayers,
+  sanitizeSelectableLayerId
+} from "./questLayerGuards";
 
 const confirmationStyleCopy: Record<ConfirmationType, string> = {
   AUTO: "Quest resolves automatically once you are inside the live zone boundary.",
@@ -89,97 +102,88 @@ const WORLD_SYNC_INTERVAL_MS = 380;
 
 function BeaconIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <circle cx="12" cy="10" r="2.75" />
-      <path d="M12 4.5c4 0 7.25 3.25 7.25 7.25 0 5-7.25 10.75-7.25 10.75S4.75 16.75 4.75 11.75C4.75 7.75 8 4.5 12 4.5Z" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z" />
     </svg>
   );
 }
 
 function MessageIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M5 6.5h14a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 17.5H9l-4.5 3v-3H5A1.5 1.5 0 0 1 3.5 16V8A1.5 1.5 0 0 1 5 6.5Z" />
-      <path d="m7.5 10.5 4.2 2.8a.55.55 0 0 0 .6 0l4.2-2.8" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2Z" />
     </svg>
   );
 }
 
 function CreateIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M12 5v14M5 12h14" />
-      <circle cx="12" cy="12" r="8.5" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2Z" />
     </svg>
   );
 }
 
 function StakeIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M12 4.5v15" />
-      <path d="M7 8.5c0-1.66 2.24-3 5-3s5 1.34 5 3-2.24 3-5 3-5 1.34-5 3 2.24 3 5 3 5-1.34 5-3" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Zm1.41 16.09V20h-2.67v-1.93c-1.76-.38-3.16-1.82-3.27-3.65h2.96c.1.95.82 1.74 2.12 1.74 1.37 0 2.1-.68 2.1-1.64 0-1.01-.54-1.62-2.24-2.03-2.35-.57-3.96-1.54-3.96-3.79 0-1.89 1.39-3.19 3.29-3.59V4h2.67v1.96c1.92.46 2.88 1.91 2.96 3.61h-2.99c-.05-.99-.57-1.69-1.8-1.69-1.17 0-1.86.57-1.86 1.47 0 .99.77 1.36 2.6 1.83 1.84.47 3.61 1.26 3.61 4 0 2-1.5 3.58-3.52 3.91Z" />
     </svg>
   );
 }
 
 function ProfileIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <circle cx="12" cy="8.25" r="3.25" />
-      <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M12 12c2.67 0 8 1.34 8 4v2H4v-2c0-2.66 5.33-4 8-4Zm0-2a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" />
     </svg>
   );
 }
 
 function SettingsIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="m12 4 1.55 2.22 2.65.43-.98 2.49 1.68 2.02-2.28 1.4.28 2.66-2.9-.5L9.1 17.2l.28-2.66-2.28-1.4 1.68-2.02-.98-2.49 2.65-.43Z" />
-      <circle cx="12" cy="12" r="2.55" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94L14.4 2.8a.49.49 0 0 0-.49-.4h-3.82a.49.49 0 0 0-.49.4l-.36 2.52c-.59.23-1.13.54-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.7 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.65-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.14.24.43.34.69.22l2.39-.96c.5.4 1.05.73 1.63.94l.36 2.52c.05.24.25.4.49.4h3.82c.24 0 .44-.16.49-.4l.36-2.52c.59-.23 1.13-.54 1.63-.94l2.39.96c.26.12.55.02.69-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z" />
     </svg>
   );
 }
 
 function CameraIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M7 7.5 8.4 5h7.2L17 7.5h1.5A2.5 2.5 0 0 1 21 10v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17v-7a2.5 2.5 0 0 1 2.5-2.5Z" />
-      <circle cx="12" cy="13" r="3.25" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M20 5h-3.17L15 3H9L7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm-8 13a5 5 0 1 1 0-10 5 5 0 0 1 0 10Z" />
     </svg>
   );
 }
 
 function GridIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
     </svg>
   );
 }
 
 function SunIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2.75v2.5M12 18.75v2.5M21.25 12h-2.5M5.25 12h-2.5M18.54 5.46l-1.77 1.77M7.23 16.77l-1.77 1.77M18.54 18.54l-1.77-1.77M7.23 7.23 5.46 5.46" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M6.76 4.84 5.35 3.43 3.93 4.84l1.41 1.41 1.42-1.41ZM1 13h3v-2H1v2Zm10 9h2v-3h-2v3Zm8.66-15.75 1.41-1.41-1.41-1.41-1.41 1.41 1.41 1.41ZM17.24 19.16l1.41 1.41 1.41-1.41-1.41-1.41-1.41 1.41ZM20 13h3v-2h-3v2ZM11 2v3h2V2h-2Zm-7.07 15.75-1.41 1.41 1.41 1.41 1.41-1.41-1.41-1.41ZM12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z" />
     </svg>
   );
 }
 
 function ResetViewIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7Zm0 9.5A2.5 2.5 0 1 1 14.5 9 2.5 2.5 0 0 1 12 11.5Z" />
     </svg>
   );
 }
 
 function MoonIcon(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" {...props}>
-      <path d="M18.2 14.2a6.95 6.95 0 0 1-8.4-8.4 8.2 8.2 0 1 0 8.4 8.4Z" />
+    <svg viewBox="0 0 24 24" fill="currentColor" {...props}>
+      <path d="M9.37 5.51A7 7 0 0 0 18.49 14.63 9 9 0 1 1 9.37 5.51Z" />
     </svg>
   );
 }
@@ -303,6 +307,7 @@ export function QuestLayerPage({
   const [messageThread, setMessageThread] = useState<MessageRecord[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
   const [selectedPeer, setSelectedPeer] = useState(DEMO_PLAYERS[1].walletAddress);
+  const [selectedMapPlayerId, setSelectedMapPlayerId] = useState<string | null>(null);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
   const [questionAnswer, setQuestionAnswer] = useState("");
@@ -334,7 +339,7 @@ export function QuestLayerPage({
   const [stakingBusy, setStakingBusy] = useState(false);
   const [stakeYieldGamePct, setStakeYieldGamePct] = useState(40);
   const [chatSubView, setChatSubView] = useState<"list" | "thread">("list");
-  const [chatTab, setChatTab] = useState<"recent" | "nearby">("recent");
+  const [chatRecentExpanded, setChatRecentExpanded] = useState(false);
   const [messagePeers, setMessagePeers] = useState<
     { walletAddress: string; nickname: string; lastMessageAt: string }[]
   >([]);
@@ -356,9 +361,21 @@ export function QuestLayerPage({
   const [zoneListView, setZoneListView] = useState<"list" | "cards">("list");
   const [cameraFlyoutOpen, setCameraFlyoutOpen] = useState(false);
   const [layerPickerOpen, setLayerPickerOpen] = useState(false);
+  const [zoneLayersOpen, setZoneLayersOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const layerPickerRef = useRef<HTMLDivElement>(null);
   const cameraFlyoutRef = useRef<HTMLDivElement>(null);
+  const zoneLayersRef = useRef<HTMLDivElement>(null);
+  const [visibleZoneSizes, setVisibleZoneSizes] = useState<Array<"S" | "M" | "L" | "XL">>([
+    "S",
+    "M",
+    "L",
+    "XL"
+  ]);
+  const [maxVisibleZoneDistance, setMaxVisibleZoneDistance] = useState<2000 | 5000 | 12000>(12000);
+  const [showInactiveZones, setShowInactiveZones] = useState(true);
+  const [showPermanentZones, setShowPermanentZones] = useState(true);
+  const [showTemporaryZones, setShowTemporaryZones] = useState(true);
   const [questPanelTab, setQuestPanelTab] = useState<"active" | "completed">("active");
   const [zoneFilter, setZoneFilter] = useState<"all" | "reachable" | "money" | "events">("all");
   const [zoneSort, setZoneSort] = useState<"distance" | "name" | "quests" | "xp">("distance");
@@ -466,7 +483,9 @@ export function QuestLayerPage({
     }
     const storedLayerId = window.localStorage.getItem("questlayer.layerId");
     if (storedLayerId) {
-      setActiveLayerId(storedLayerId);
+      setActiveLayerId(
+        sanitizeSelectableLayerId(storedLayerId, GHOST_FEATURE_FLAGS.enableGhostLayer)
+      );
     }
 
     const storedCameraMode = window.localStorage.getItem("questlayer.cameraMode");
@@ -514,6 +533,16 @@ export function QuestLayerPage({
       return;
     }
     window.localStorage.setItem("questlayer.layerId", activeLayerId);
+  }, [activeLayerId, preferencesLoaded]);
+
+  useEffect(() => {
+    if (!preferencesLoaded) {
+      return;
+    }
+    document.documentElement.dataset.questLayer =
+      GHOST_FEATURE_FLAGS.enableGhostLayerTheme
+        ? getLayerExtension(activeLayerId)?.rootThemeKey ?? "core"
+        : "core";
   }, [activeLayerId, preferencesLoaded]);
 
   useEffect(() => {
@@ -653,8 +682,21 @@ export function QuestLayerPage({
       return;
     }
 
-    if (!layers.some((layer) => layer.layerId === activeLayerId)) {
-      setActiveLayerId(layers[0].layerId);
+    const sanitizedLayerId = sanitizeSelectableLayerId(
+      activeLayerId,
+      GHOST_FEATURE_FLAGS.enableGhostLayer
+    );
+    if (sanitizedLayerId !== activeLayerId) {
+      setActiveLayerId(sanitizedLayerId);
+      return;
+    }
+
+    const selectableLayers = filterSelectableLayers(
+      layers,
+      GHOST_FEATURE_FLAGS.enableGhostLayer
+    );
+    if (!selectableLayers.some((layer) => layer.layerId === activeLayerId)) {
+      setActiveLayerId(selectableLayers[0]?.layerId ?? "core");
     }
   }, [activeLayerId, layers]);
 
@@ -875,15 +917,6 @@ export function QuestLayerPage({
     }
   }, [activePanel, profileOverview?.profile?.bio, profileOverview?.profile?.walletAddress]);
 
-  const selectedZone =
-    zoneDetails ?? zones.find((zone) => zone.zoneId === selectedZoneId) ?? null;
-  const currentQuest =
-    questDetails?.quest ??
-    standaloneQuests.find((quest) => quest.questId === selectedQuestId) ??
-    selectedZone?.quests.find((quest) => quest.questId === selectedQuestId) ??
-    null;
-  const activeLayer = layers.find((layer) => layer.layerId === activeLayerId) ?? null;
-  const nearestZones = zones.slice(0, 5);
   const allQuestsInLayer = useMemo(() => {
     const byId = new Map<string, QuestSummary>();
     zones.forEach((zone) =>
@@ -896,9 +929,93 @@ export function QuestLayerPage({
     });
     return Array.from(byId.values());
   }, [zones, standaloneQuests]);
+  const selectableLayers = useMemo(
+    () => filterSelectableLayers(layers, GHOST_FEATURE_FLAGS.enableGhostLayer),
+    [layers]
+  );
+  const ghostQuestInputSignature = useMemo(
+    () => buildGhostQuestInputSignature(allQuestsInLayer),
+    [allQuestsInLayer]
+  );
+  const ghostZoneInputSignature = useMemo(
+    () => buildGhostZoneInputSignature(zones),
+    [zones]
+  );
+  const ghostStableCoreQuests = useMemo(
+    () => allQuestsInLayer,
+    [ghostQuestInputSignature]
+  );
+  const ghostStableCoreZones = useMemo(
+    () => zones,
+    [ghostZoneInputSignature]
+  );
+
+  const geometryByZone = useMemo(
+    () => new Map(zoneGeometries.map((g) => [g.zoneId, g])),
+    [zoneGeometries]
+  );
+
+  const zonesEnriched = useMemo(() => {
+    const pos = simulation.playerPosition;
+    return zones.map((zone) => {
+      const geometry = geometryByZone.get(zone.zoneId);
+      const ring =
+        geometry?.geometryKind === "polygon" && geometry?.polygonJson
+          ? parsePolygonRing(geometry.polygonJson)
+          : null;
+      const inside = ring
+        ? pointInRing(pos.longitude, pos.latitude, ring)
+        : (zone.distanceMeters ?? distanceMeters(pos, { latitude: zone.latitude, longitude: zone.longitude })) <=
+          zone.radius;
+      if (inside) {
+        return { ...zone, status: "inside" as const };
+      }
+      return zone;
+    });
+  }, [zones, geometryByZone, simulation.playerPosition.latitude, simulation.playerPosition.longitude]);
+
+  const ghostState = useGhostLayerState({
+    activeLayerId,
+    walletAddress,
+    nickname: profileOverview?.profile.nickname ?? null,
+    playerPosition: simulation.playerPosition,
+    coreQuests: ghostStableCoreQuests,
+    coreZones: ghostStableCoreZones
+  });
+  const ghostCompatibilityByQuestId = ghostState.questCompatibilityByQuestId;
+  const selectedGhostPoi = ghostState.overlay.selectedPoi;
+  const selectedGhostPoiInteraction =
+    selectedGhostPoi?.ritualNodeId != null
+      ? ghostState.getRitualInteraction(selectedGhostPoi.ritualNodeId)
+      : null;
+  const mapExtensions = useMemo(
+    () =>
+      buildQuestMapExtensions({
+        ghostLayerActive: ghostState.isGhostLayerActive,
+        ghostMapOverlaysEnabled: GHOST_FEATURE_FLAGS.enableGhostMapOverlays,
+        overlay: ghostState.overlay,
+        onSelectPoi: ghostState.setSelectedPoiId
+      }),
+    [
+      ghostState.isGhostLayerActive,
+      ghostState.overlay,
+      ghostState.setSelectedPoiId
+    ]
+  );
+
+  const selectedZone =
+    zoneDetails ?? zonesEnriched.find((zone) => zone.zoneId === selectedZoneId) ?? null;
+  const currentQuest =
+    questDetails?.quest ??
+    standaloneQuests.find((quest) => quest.questId === selectedQuestId) ??
+    selectedZone?.quests.find((quest) => quest.questId === selectedQuestId) ??
+    null;
+  const activeLayer = selectableLayers.find((layer) => layer.layerId === activeLayerId) ?? null;
+  const activeLayerExtension = getLayerExtension(activeLayerId);
+  const nearestZones = zonesEnriched.slice(0, 5);
 
   const zonePanelList = useMemo(() => {
-    let list = zones.length ? [...zones] : [];
+    let list = zonesEnriched.length ? [...zonesEnriched] : [];
     if (zoneFilter === "reachable") {
       list = list.filter(
         (z) =>
@@ -936,13 +1053,13 @@ export function QuestLayerPage({
         break;
     }
     return list;
-  }, [zones, zoneFilter, zoneSort]);
+  }, [zonesEnriched, zoneFilter, zoneSort]);
 
   const questZoneDistance = useMemo(() => {
     const m = new Map<string, number>();
-    zones.forEach((z) => m.set(z.zoneId, z.distanceMeters ?? Number.POSITIVE_INFINITY));
+    zonesEnriched.forEach((z) => m.set(z.zoneId, z.distanceMeters ?? Number.POSITIVE_INFINITY));
     return m;
-  }, [zones]);
+  }, [zonesEnriched]);
 
   const questPinDistanceMeters = useMemo(() => {
     const m = new Map<string, number>();
@@ -1002,7 +1119,40 @@ export function QuestLayerPage({
     questPinDistanceMeters,
     standaloneQuestIds
   ]);
-  const mockNearbyPlayers = useMockNearbyPlayers(zones, activeLayerId);
+  const mockNearbyPlayers = useMockNearbyPlayers(zonesEnriched, activeLayerId);
+  const selectedMapPlayer =
+    mockNearbyPlayers.find((player) => player.playerId === selectedMapPlayerId) ?? null;
+  const filteredMapZones = useMemo(() => {
+    const filtered = zonesEnriched.filter((zone) => {
+        const sizeTier = zone.sizeTier ?? "M";
+        if (!visibleZoneSizes.includes(sizeTier)) {
+          return false;
+        }
+        if ((zone.distanceMeters ?? Number.POSITIVE_INFINITY) > maxVisibleZoneDistance) {
+          return false;
+        }
+        if (!showInactiveZones && !zone.isLive) {
+          return false;
+        }
+        if (!showPermanentZones && !zone.isTemporary) {
+          return false;
+        }
+        if (!showTemporaryZones && zone.isTemporary) {
+          return false;
+        }
+        return true;
+      });
+
+    // Never blank the whole map because of an overly strict default or stale toggle combo.
+    return filtered.length > 0 ? filtered : zonesEnriched;
+  }, [
+      zonesEnriched,
+      visibleZoneSizes,
+      maxVisibleZoneDistance,
+      showInactiveZones,
+      showPermanentZones,
+      showTemporaryZones
+    ]);
   const activeDistance = selectedZone
     ? distanceMeters(simulation.playerPosition, {
         latitude: selectedZone.latitude,
@@ -1010,15 +1160,15 @@ export function QuestLayerPage({
       })
     : undefined;
   const starterZone =
-    zones.find(
+    zonesEnriched.find(
       (zone) =>
         zone.quests.some((quest) => !quest.completedByUser) &&
         zone.quests.some((quest) =>
           ["AUTO", "QUESTION", "SCAN_QR"].includes(quest.requiredConfirmation)
         )
     ) ??
-    zones.find((zone) => zone.quests.some((quest) => !quest.completedByUser)) ??
-    zones[0] ??
+    zonesEnriched.find((zone) => zone.quests.some((quest) => !quest.completedByUser)) ??
+    zonesEnriched[0] ??
     null;
   const guidedZone = selectedZone ?? starterZone;
   const guidedQuest =
@@ -1054,7 +1204,7 @@ export function QuestLayerPage({
   }, [profileOverview]);
 
   useEffect(() => {
-    if (!layerPickerOpen && !cameraFlyoutOpen) return;
+    if (!layerPickerOpen && !cameraFlyoutOpen && !zoneLayersOpen) return;
     function handlePointerDown(event: MouseEvent) {
       const node = event.target as Node;
       if (layerPickerOpen && layerPickerRef.current && !layerPickerRef.current.contains(node)) {
@@ -1063,10 +1213,13 @@ export function QuestLayerPage({
       if (cameraFlyoutOpen && cameraFlyoutRef.current && !cameraFlyoutRef.current.contains(node)) {
         setCameraFlyoutOpen(false);
       }
+      if (zoneLayersOpen && zoneLayersRef.current && !zoneLayersRef.current.contains(node)) {
+        setZoneLayersOpen(false);
+      }
     }
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [layerPickerOpen, cameraFlyoutOpen]);
+  }, [layerPickerOpen, cameraFlyoutOpen, zoneLayersOpen]);
 
   useEffect(() => {
     if (!hasActiveProfile || !starterZone || selectedZoneId) {
@@ -1088,13 +1241,13 @@ export function QuestLayerPage({
       return;
     }
 
-    const zone = zones.find((entry) => entry.zoneId === questDetails.zone.zoneId);
+    const zone = zonesEnriched.find((entry) => entry.zoneId === questDetails.zone.zoneId);
     if (zone?.status !== "inside") {
       return;
     }
 
     void handleQuestCompletion();
-  }, [selectedQuestId, isSubmitting, lastCompletedQuestId, questDetails, zones]);
+  }, [selectedQuestId, isSubmitting, lastCompletedQuestId, questDetails, zonesEnriched]);
 
   useEffect(() => {
     const statePayload = {
@@ -1121,7 +1274,7 @@ export function QuestLayerPage({
       zoneGeometryCount: zoneGeometries.length,
       selectedZoneId,
       selectedQuestId,
-      nearbyZones: zones.slice(0, 5).map((zone) => ({
+      nearbyZones: zonesEnriched.slice(0, 5).map((zone) => ({
         zoneId: zone.zoneId,
         name: zone.name,
         status: zone.status,
@@ -1155,7 +1308,7 @@ export function QuestLayerPage({
     themeMode,
     zoneGeometries.length,
     walletAddress,
-    zones
+    zonesEnriched
   ]);
 
   function closePanel() {
@@ -1173,6 +1326,9 @@ export function QuestLayerPage({
     startUiTransition(() => {
       if (panel === "messages") {
         setChatSubView(options?.chatThread ? "thread" : "list");
+        if (!options?.chatThread) {
+          setChatRecentExpanded(false);
+        }
       }
       setActivePanel(panel);
       setPanelOpen(options?.open ?? true);
@@ -1183,6 +1339,7 @@ export function QuestLayerPage({
     startTransition(() => {
       setSelectedZoneId(zoneId);
       setSelectedQuestId(null);
+      ghostState.clearSelectedPoi();
       setZoneOpenedFromExplore(false);
       setActivePanel("zone");
       setPanelOpen(true);
@@ -1193,6 +1350,7 @@ export function QuestLayerPage({
     startTransition(() => {
       setSelectedZoneId(zoneId);
       setSelectedQuestId(null);
+      ghostState.clearSelectedPoi();
       setZoneOpenedFromExplore(true);
       setExploreTab("zones");
       setActivePanel("explore");
@@ -1210,6 +1368,7 @@ export function QuestLayerPage({
   function openQuest(questId: string) {
     startTransition(() => {
       setSelectedQuestId(questId);
+      ghostState.clearSelectedPoi();
     });
     setLastCompletedQuestId(null);
   }
@@ -1218,6 +1377,7 @@ export function QuestLayerPage({
     startTransition(() => {
       setSelectedZoneId(quest.zoneId);
       setSelectedQuestId(quest.questId);
+      ghostState.clearSelectedPoi();
     });
     setLastCompletedQuestId(null);
   }
@@ -1301,17 +1461,29 @@ export function QuestLayerPage({
   }
 
   function switchLayer(nextLayerId: string) {
-    if (nextLayerId === activeLayerId) {
+    const sanitizedLayerId = sanitizeSelectableLayerId(
+      nextLayerId,
+      GHOST_FEATURE_FLAGS.enableGhostLayer
+    );
+    if (sanitizedLayerId !== nextLayerId) {
+      setNotice({
+        tone: "info",
+        message: "Ghostlayer is currently disabled."
+      });
       return;
     }
 
-    const targetLayer = layers.find((layer) => layer.layerId === nextLayerId);
+    if (sanitizedLayerId === activeLayerId) {
+      return;
+    }
+
+    const targetLayer = selectableLayers.find((layer) => layer.layerId === sanitizedLayerId);
     setSelectedZoneId(null);
     setSelectedQuestId(null);
     setZoneDetails(null);
     setQuestDetails(null);
     setZoneGeometries([]);
-    setActiveLayerId(nextLayerId);
+    setActiveLayerId(sanitizedLayerId);
     setCreateQuestForm((current) => ({
       ...current,
       zoneId: ""
@@ -1419,6 +1591,8 @@ export function QuestLayerPage({
       return;
     }
 
+    const ghostCompatibility = ghostCompatibilityByQuestId[currentQuest.questId];
+
     if (!requireActiveProfile("Create a traveler profile before completing quests.")) {
       return;
     }
@@ -1445,6 +1619,9 @@ export function QuestLayerPage({
             : `Quest complete. ${currentQuest.xpReward} XP secured.`
       });
       setLastCompletedQuestId(currentQuest.questId);
+      if (ghostState.isGhostLayerActive && ghostCompatibility) {
+        ghostState.applyQuestCompletion(currentQuest.questId);
+      }
       setQuestionAnswer("");
       setScanToken("");
       setPhotoReference("");
@@ -1457,6 +1634,20 @@ export function QuestLayerPage({
     } finally {
       setIsSubmitting(false);
     }
+  }
+
+  function handleGhostRitualCheckIn() {
+    if (!selectedGhostPoi?.ritualNodeId) {
+      return;
+    }
+
+    const ok = ghostState.performRitualCheckIn(selectedGhostPoi.ritualNodeId);
+    setNotice({
+      tone: ok ? "success" : "info",
+      message: ok
+        ? `Checked in at ${selectedGhostPoi.label}. Bond and seasonal progress updated.`
+        : selectedGhostPoiInteraction?.message ?? "Move closer or wait for ritual cooldown."
+    });
   }
 
   async function handleCreateQuest(event: FormEvent<HTMLFormElement>) {
@@ -1799,7 +1990,7 @@ export function QuestLayerPage({
           (q) =>
             q.title.toLowerCase().includes(sq) ||
             q.description.toLowerCase().includes(sq) ||
-            (zones.find((z) => z.zoneId === q.zoneId)?.name.toLowerCase().includes(sq) ?? false)
+            (zonesEnriched.find((z) => z.zoneId === q.zoneId)?.name.toLowerCase().includes(sq) ?? false)
         )
       : questPanelList;
 
@@ -2236,6 +2427,29 @@ export function QuestLayerPage({
               ) : null}
             </div>
           </div>
+          {ghostState.isGhostLayerActive && ghostState.profileSummary?.recommendedQuestIds.length ? (
+            <div className="mb-3 rounded-2xl border border-[color:var(--ghost-border)] bg-[color:var(--ghost-surface)]/80 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[color:var(--ghost-accent)]">
+                Trait-aware picks
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {ghostState.profileSummary.recommendedQuestIds.slice(0, 3).map((questId) => {
+                  const ghostQuest = ghostCompatibilityByQuestId[questId];
+                  if (!ghostQuest) {
+                    return null;
+                  }
+                  return (
+                    <span
+                      key={questId}
+                      className="rounded-full border border-[color:var(--ghost-border)] px-2.5 py-1 text-[11px] text-[color:var(--quest-text)]"
+                    >
+                      {ghostQuest.title}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
           <div className="max-h-[55vh] space-y-2 overflow-y-auto">
             {questsForExplore.length === 0 ? (
               <p className="rounded-2xl border border-dashed border-[color:var(--quest-sheet-card-border)] py-10 text-center text-sm text-[color:var(--quest-muted)]">
@@ -2244,8 +2458,9 @@ export function QuestLayerPage({
             ) : (
               questsForExplore.map((quest) => {
                 const thumb = quest.imageUrl ?? questThumbPlaceholderUrl(quest.questId);
-                const z = zones.find((zz) => zz.zoneId === quest.zoneId);
+                const z = zonesEnriched.find((zz) => zz.zoneId === quest.zoneId);
                 const zname = z?.name ?? "Zone";
+                const ghostQuest = ghostCompatibilityByQuestId[quest.questId];
                 const isWorldPin = standaloneQuestIds.has(quest.questId);
                 const qDist = isWorldPin
                   ? questPinDistanceMeters.get(quest.questId)
@@ -2312,6 +2527,14 @@ export function QuestLayerPage({
                           </span>
                         ) : null}
                       </div>
+                      {ghostState.isGhostLayerActive ? (
+                        <GhostQuestInlineSummary
+                          compatibility={ghostQuest}
+                          avatar={ghostState.identity.data?.avatar}
+                          rarityScore={ghostState.identity.data?.traits.modifiedRarityScore}
+                          compact
+                        />
+                      ) : null}
                     </div>
                   </button>
                 );
@@ -2382,6 +2605,22 @@ export function QuestLayerPage({
           </div>
         ) : null}
 
+        {ghostState.isGhostLayerActive ? (
+          <div className="mt-3 rounded-xl border border-[color:var(--ghost-border)] bg-[color:var(--ghost-surface)]/80 px-3 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-[color:var(--quest-text)]">Haunted overlay</p>
+              <span className="rounded-full border border-[color:var(--ghost-border)] px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-[color:var(--ghost-accent)]">
+                {ghostState.overlay.zones.find((zone) => zone.zoneId === selectedZone.zoneId)?.resonanceScore ?? 0}
+                {" "}resonance
+              </span>
+            </div>
+            <p className="mt-2 text-sm text-[color:var(--quest-muted)]">
+              Ritual nodes: {(ghostState.ritualNodes.data ?? []).filter((node) => node.zoneId === selectedZone.zoneId).length}
+              {" "}· Lore pings: {(ghostState.lore.data ?? []).filter((fragment) => fragment.zoneId === selectedZone.zoneId).length}
+            </p>
+          </div>
+        ) : null}
+
         <div className="mt-3 space-y-0 divide-y divide-[color:var(--quest-border)]/30">
           {selectedZone.quests.map((quest) => (
             <button
@@ -2399,6 +2638,14 @@ export function QuestLayerPage({
                       ? ` • Money ${formatUsd(quest.resolvedRewardUsd)}`
                       : ""}
                   </p>
+                  {ghostState.isGhostLayerActive ? (
+                    <GhostQuestInlineSummary
+                      compatibility={ghostCompatibilityByQuestId[quest.questId]}
+                      avatar={ghostState.identity.data?.avatar}
+                      rarityScore={ghostState.identity.data?.traits.modifiedRarityScore}
+                      compact
+                    />
+                  ) : null}
                 </div>
                 <span
                   className={clsx(
@@ -2598,6 +2845,15 @@ export function QuestLayerPage({
           </p>
         </div>
 
+        {ghostState.isGhostLayerActive ? (
+          <GhostProfileSummaryCard
+            identity={ghostState.identity.data}
+            profileSummary={ghostState.profileSummary}
+            bond={ghostState.bond.data}
+            season={ghostState.season.data}
+          />
+        ) : null}
+
         <div className={`mt-3 ${sheetSection}`}>
           <p className={sheetLabel}>Loot & pack</p>
           <p className="mb-3 text-[11px] leading-snug text-[color:var(--quest-muted)]">
@@ -2642,60 +2898,6 @@ export function QuestLayerPage({
             Open
           </span>
         </button>
-
-        <div className={`mt-4 ${sheetSection}`}>
-          <p className={sheetLabel}>Explorers · tap to chat</p>
-          <div className="flex max-h-[220px] flex-col gap-2 overflow-y-auto pr-0.5">
-            {profileOverview.knownPlayers.map((player, index) => (
-                <button
-                  key={player.walletAddress}
-                  type="button"
-                  onClick={() => {
-                    if (player.walletAddress === walletAddress) return;
-                    setSelectedPeer(player.walletAddress);
-                    showPanel("messages", { open: true, chatThread: true });
-                  }}
-                  disabled={player.walletAddress === walletAddress}
-                  className={clsx(
-                    "group flex w-full items-center gap-3 rounded-2xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-2.5 text-left shadow-[var(--quest-sheet-shadow)] transition hover:border-[color:var(--quest-accent-muted)]",
-                    player.walletAddress === walletAddress && "opacity-50"
-                  )}
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[color:var(--quest-sheet-inner-bg)] text-xs font-black text-[color:var(--quest-accent)]">
-                    {index + 1}
-                  </span>
-                  <img
-                    src={avatarPlaceholderUrl(player.walletAddress)}
-                    alt=""
-                    className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-1 ring-white/10"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-semibold text-[color:var(--quest-text)]">
-                      {player.nickname}
-                    </p>
-                    <p className="truncate text-[11px] text-[color:var(--quest-muted)]">
-                      {player.walletAddress.slice(0, 6)}…{player.walletAddress.slice(-4)}
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded-lg bg-[color:var(--quest-accent-muted)] px-2 py-1 text-sm font-bold text-[color:var(--quest-accent)]">
-                    {player.xp}
-                  </span>
-                  {player.walletAddress !== walletAddress ? (
-                    <span className="text-[color:var(--quest-muted)]/40 group-hover:text-[color:var(--quest-accent)]">
-                      ›
-                    </span>
-                  ) : (
-                    <span className="shrink-0 text-[10px] font-medium uppercase tracking-wider text-[color:var(--quest-muted)]">
-                      You
-                    </span>
-                  )}
-                </button>
-              ))}
-            {profileOverview.knownPlayers.length === 0 ? (
-              <p className="py-4 text-center text-sm text-[color:var(--quest-muted)]">No leaderboard data.</p>
-            ) : null}
-          </div>
-        </div>
 
         <div className={`mt-4 ${sheetSection}`}>
           <p className={sheetLabel}>Activity</p>
@@ -2964,6 +3166,18 @@ export function QuestLayerPage({
     );
   }
 
+  function resolveChatPeerName(addr: string | null) {
+    if (!addr) {
+      return "Chat";
+    }
+    return (
+      messagePeers.find((x) => x.walletAddress === addr)?.nickname ??
+      nearbyChatPlayers.find((x) => x.profile.walletAddress === addr)?.profile.nickname ??
+      profileOverview?.knownPlayers.find((x) => x.walletAddress === addr)?.nickname ??
+      `Explorer ${addr.slice(-4)}`
+    );
+  }
+
   function renderMessagesPanel() {
     if (!hasActiveProfile) {
       return renderLockedPanel(
@@ -2974,17 +3188,28 @@ export function QuestLayerPage({
       );
     }
 
-    const resolveNickname = (addr: string) =>
-      messagePeers.find((x) => x.walletAddress === addr)?.nickname ??
-      nearbyChatPlayers.find((x) => x.profile.walletAddress === addr)?.profile.nickname ??
-      profileOverview?.knownPlayers.find((x) => x.walletAddress === addr)?.nickname ??
-      `Explorer ${addr.slice(-4)}`;
-
-    const activeChatPeerName = resolveNickname(selectedPeer);
+    const activeChatPeerName = resolveChatPeerName(selectedPeer);
 
     const recentRows = [...messagePeers].sort(
       (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
     );
+    const visibleRecentRows = chatRecentExpanded ? recentRows : recentRows.slice(0, 4);
+    const nearbyRows = [...nearbyChatPlayers]
+      .map((entry) => ({
+        ...entry,
+        distanceMeters: Math.round(
+          distanceMeters(simulation.playerPosition, {
+            latitude: entry.latitude,
+            longitude: entry.longitude
+          })
+        )
+      }))
+      .sort((left, right) => left.distanceMeters - right.distanceMeters);
+
+    const openPeerThread = (walletAddress: string) => {
+      setSelectedPeer(walletAddress);
+      setChatSubView("thread");
+    };
 
     const threadBlock = (
       <>
@@ -3048,13 +3273,6 @@ export function QuestLayerPage({
     if (chatSubView === "thread") {
       return (
         <PanelFrame hideHeader bare>
-          <button
-            type="button"
-            onClick={() => setChatSubView("list")}
-            className="mb-1 flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[color:var(--quest-accent)]"
-          >
-            ← Contacts
-          </button>
           {threadBlock}
         </PanelFrame>
       );
@@ -3065,84 +3283,77 @@ export function QuestLayerPage({
         <div className={sheetHero}>
           <p className={sheetLabel}>Contacts</p>
           <p className="mt-1 text-xs text-[color:var(--quest-muted)]">
-            Last messaged explorers, or players within ~3 km (demo positions).
+            Last contacted first, then players nearby sorted by distance.
           </p>
-          <div className="mt-3 flex gap-1 rounded-xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-inner-bg)] p-1">
-            <button
-              type="button"
-              onClick={() => setChatTab("recent")}
-              className={clsx(
-                "min-h-[40px] flex-1 rounded-lg text-xs font-bold uppercase tracking-wider transition sm:text-sm",
-                chatTab === "recent"
-                  ? "bg-[color:var(--quest-accent)] text-[color:var(--quest-bg)]"
-                  : "text-[color:var(--quest-muted)]"
-              )}
-            >
-              Last contacted
-            </button>
-            <button
-              type="button"
-              onClick={() => setChatTab("nearby")}
-              className={clsx(
-                "min-h-[40px] flex-1 rounded-lg text-xs font-bold uppercase tracking-wider transition sm:text-sm",
-                chatTab === "nearby"
-                  ? "bg-[color:var(--quest-accent)] text-[color:var(--quest-bg)]"
-                  : "text-[color:var(--quest-muted)]"
-              )}
-            >
-              Players close
-            </button>
-          </div>
         </div>
 
-        <div className={`mt-3 flex max-h-[min(48vh,380px)] flex-col gap-2 overflow-y-auto pr-0.5`}>
-          {chatTab === "recent" ? (
-            recentRows.length ? (
-              recentRows.map((peer) => (
+        <div className="mt-3 space-y-4">
+          <section className={sheetSection}>
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <p className={sheetLabel}>Last contacted</p>
+                <p className="mt-1 text-xs text-[color:var(--quest-muted)]">
+                  Your latest encrypted conversations.
+                </p>
+              </div>
+              {recentRows.length > 4 ? (
                 <button
-                  key={peer.walletAddress}
                   type="button"
-                  onClick={() => {
-                    setSelectedPeer(peer.walletAddress);
-                    setChatSubView("thread");
-                  }}
-                  className="flex w-full items-center gap-3 rounded-2xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-2.5 text-left transition hover:border-[color:var(--quest-accent-muted)]"
+                  onClick={() => setChatRecentExpanded((current) => !current)}
+                  className="shrink-0 rounded-xl border border-[color:var(--quest-sheet-card-border)] px-3 py-2 text-xs font-semibold text-[color:var(--quest-accent)] transition hover:border-[color:var(--quest-accent)]/40 hover:bg-[color:var(--quest-accent)]/10"
                 >
-                  <img
-                    src={avatarPlaceholderUrl(peer.walletAddress)}
-                    alt=""
-                    className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-1 ring-white/10"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-[color:var(--quest-text)]">{peer.nickname}</p>
-                    <p className="truncate text-[10px] text-[color:var(--quest-muted)]">
-                      {formatTimestamp(peer.lastMessageAt)}
-                    </p>
-                  </div>
+                  {chatRecentExpanded ? "Show less" : "View more"}
                 </button>
-              ))
+              ) : null}
+            </div>
+            {recentRows.length ? (
+              <div className="grid grid-cols-2 gap-2">
+                {visibleRecentRows.map((peer) => (
+                  <button
+                    key={peer.walletAddress}
+                    type="button"
+                    onClick={() => openPeerThread(peer.walletAddress)}
+                    className="flex min-w-0 flex-col items-start gap-2 rounded-2xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] p-3 text-left transition hover:border-[color:var(--quest-accent-muted)]"
+                  >
+                    <div className="flex w-full items-center gap-2">
+                      <img
+                        src={avatarPlaceholderUrl(peer.walletAddress)}
+                        alt=""
+                        className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-1 ring-white/10"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-[color:var(--quest-text)]">
+                          {peer.nickname}
+                        </p>
+                        <p className="truncate text-[10px] text-[color:var(--quest-muted)]">
+                          {formatTimestamp(peer.lastMessageAt)}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
             ) : (
-              <p className="py-10 text-center text-sm text-[color:var(--quest-muted)]">
-                No threads yet. Try <strong className="text-[color:var(--quest-accent)]">Players close</strong> or
-                message someone from your profile leaderboard.
+              <p className="py-8 text-center text-sm text-[color:var(--quest-muted)]">
+                No threads yet. Start a conversation with someone nearby.
               </p>
-            )
-          ) : nearbyChatPlayers.length ? (
-            nearbyChatPlayers.map((entry) => {
-              const d = Math.round(
-                distanceMeters(simulation.playerPosition, {
-                  latitude: entry.latitude,
-                  longitude: entry.longitude
-                })
-              );
-              return (
+            )}
+          </section>
+
+          <section className={sheetSection}>
+            <div className="mb-3">
+              <p className={sheetLabel}>Players close</p>
+              <p className="mt-1 text-xs text-[color:var(--quest-muted)]">
+                Nearby explorers ordered by distance.
+              </p>
+            </div>
+            <div className="flex max-h-[min(42vh,340px)] flex-col gap-2 overflow-y-auto pr-0.5">
+              {nearbyRows.length ? (
+                nearbyRows.map((entry) => (
                 <button
                   key={entry.profile.walletAddress}
                   type="button"
-                  onClick={() => {
-                    setSelectedPeer(entry.profile.walletAddress);
-                    setChatSubView("thread");
-                  }}
+                  onClick={() => openPeerThread(entry.profile.walletAddress)}
                   className="flex w-full items-center gap-3 rounded-2xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-2.5 text-left transition hover:border-[color:var(--quest-accent-muted)]"
                 >
                   <img
@@ -3154,16 +3365,19 @@ export function QuestLayerPage({
                     <p className="truncate font-semibold text-[color:var(--quest-text)]">
                       {entry.profile.nickname}
                     </p>
-                    <p className="text-[10px] text-[color:var(--quest-muted)]">~{d} m away · demo</p>
+                    <p className="text-[10px] text-[color:var(--quest-muted)]">
+                      ~{entry.distanceMeters} m away · demo
+                    </p>
                   </div>
                 </button>
-              );
-            })
-          ) : (
-            <p className="py-10 text-center text-sm text-[color:var(--quest-muted)]">
-              No nearby profiles loaded. Check connection or open Chat again.
-            </p>
-          )}
+                ))
+              ) : (
+                <p className="py-8 text-center text-sm text-[color:var(--quest-muted)]">
+                  No nearby profiles loaded. Check connection or open Chat again.
+                </p>
+              )}
+            </div>
+          </section>
         </div>
       </PanelFrame>
     );
@@ -3411,7 +3625,6 @@ export function QuestLayerPage({
         title="Settings"
         subtitle="Traveler identity, camera behavior, and theme controls."
         className="panel-rise"
-        onClose={closePanel}
       >
         <div className="space-y-3">
           <Disclosure title="Traveler" subtitle="Swap between seeded explorers or mint a fresh wallet" defaultOpen>
@@ -3494,7 +3707,7 @@ export function QuestLayerPage({
             subtitle="Switch content packs while keeping the same core gameplay mechanics."
           >
             <div className="space-y-2">
-              {layers.map((layer) => (
+              {selectableLayers.map((layer) => (
                 <button
                   key={layer.layerId}
                   type="button"
@@ -3532,6 +3745,20 @@ export function QuestLayerPage({
               </p>
             </div>
           </Disclosure>
+
+          {GHOST_FEATURE_FLAGS.enableGhostLayer ? (
+            <Disclosure
+              title="Ghostlayer"
+              subtitle="Experimental screen registry, mock providers, and source-aware models. Live Aavegotchi wiring stays deferred."
+            >
+              <GhostLayerHub
+                activeLayerId={activeLayerId}
+                walletAddress={walletAddress}
+                nickname={profileOverview.profile.nickname}
+                state={ghostState}
+              />
+            </Disclosure>
+          ) : null}
 
           <Disclosure title="Tracking & Camera" subtitle="Switch simulation/GPS and control the third-person follow cam">
             <div className="space-y-3">
@@ -3628,16 +3855,10 @@ export function QuestLayerPage({
     }
   }
 
-  const fullscreenSectionOpen =
-    panelOpen &&
-    (activePanel === "zone" ||
-      activePanel === "explore" ||
-      activePanel === "profile" ||
-      activePanel === "staking" ||
-      activePanel === "create" ||
-      activePanel === "messages");
+  const fullscreenSectionOpen = false;
+  const drawerVisible = panelOpen && !fullscreenSectionOpen;
 
-  const fullscreenSectionTitle =
+  const drawerPanelTitle =
     activePanel === "zone"
       ? selectedZone?.name ?? "Zone"
       : activePanel === "explore"
@@ -3651,13 +3872,21 @@ export function QuestLayerPage({
             : activePanel === "create"
               ? "Create quest"
               : activePanel === "messages"
-                ? "Chat"
-                : "";
+                ? chatSubView === "thread"
+                  ? resolveChatPeerName(selectedPeer)
+                  : "Chat"
+                : activePanel === "settings"
+                  ? "Settings"
+                : activePanel === "quest"
+                  ? currentQuest?.title ?? "Quest"
+                  : "";
 
-  const fullscreenOnBack =
+  const drawerOnBack =
     activePanel === "explore" && zoneOpenedFromExplore && selectedZone
       ? backFromExploreZoneDetail
-      : undefined;
+      : activePanel === "messages" && chatSubView === "thread"
+        ? () => setChatSubView("list")
+        : undefined;
 
   return (
     <main id="quest-main-content" className="quest-shell relative min-h-screen overflow-hidden bg-[color:var(--quest-app-bg)]">
@@ -3665,10 +3894,11 @@ export function QuestLayerPage({
         Skip to map
       </a>
       <QuestMap
-        zones={zones}
+        zones={filteredMapZones}
         standaloneQuests={standaloneQuests}
         zoneGeometries={zoneGeometries}
         nearbyPlayers={mockNearbyPlayers}
+        extensions={mapExtensions}
         selectedZoneId={selectedZoneId}
         playerPosition={simulation.playerPosition}
         cameraMode={cameraMode}
@@ -3677,10 +3907,14 @@ export function QuestLayerPage({
         playerAvatarUrl={activeLayer?.avatarImageUrls?.[0] ?? null}
         onPlayerMove={simulation.moveTo}
         onSelectZone={openZone}
+        onSelectNearbyPlayer={(playerId) => {
+          setSelectedMapPlayerId(playerId);
+        }}
         onSelectQuestPin={(questId, zoneId) => {
           startUiTransition(() => {
             setSelectedQuestId(questId);
             setSelectedZoneId(zoneId);
+            ghostState.clearSelectedPoi();
             setActivePanel("quest");
             setPanelOpen(true);
           });
@@ -3698,11 +3932,202 @@ export function QuestLayerPage({
       <div
         className={clsx(
           "quest-map-vignette pointer-events-none absolute inset-0",
-          activeLayerId === "ghost" && "quest-map-vignette--ghost"
+          activeLayerExtension?.vignetteClassName
         )}
       />
 
-      {!fullscreenSectionOpen ? (
+      {!drawerVisible ? (
+        <>
+        <div className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom)+3.15rem-24px)] left-4 z-[52] flex flex-col items-start gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setCameraMode("follow");
+              setResetViewTrigger((t) => t + 1);
+            }}
+            className="pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full border border-[color:var(--quest-border)] bg-[color:var(--quest-surface-strong)]/92 text-[color:var(--quest-text)] shadow-lg backdrop-blur-md transition hover:bg-[color:var(--quest-panel-muted)]"
+            aria-label="Reset player view"
+            title="Reset player view"
+          >
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+              <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7Zm0 9.5A2.5 2.5 0 1 1 14.5 9 2.5 2.5 0 0 1 12 11.5Z" />
+            </svg>
+          </button>
+        </div>
+        <div className="pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom)+3.15rem-24px)] right-6 z-[52] flex flex-col items-end gap-2">
+          <div className="pointer-events-auto relative" ref={zoneLayersRef}>
+            <button
+              type="button"
+              onClick={() => setZoneLayersOpen((current) => !current)}
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-[color:var(--quest-border)] bg-[color:var(--quest-surface-strong)]/92 text-[color:var(--quest-text)] shadow-lg backdrop-blur-md transition hover:bg-[color:var(--quest-panel-muted)]"
+              aria-label="Vrstvy"
+              title="Vrstvy"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                <path d="M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z" />
+              </svg>
+            </button>
+            {zoneLayersOpen ? (
+              <div className="absolute bottom-full right-0 mb-2 w-[min(20rem,calc(100vw-2rem))] rounded-3xl border border-[color:var(--quest-border)] bg-[color:var(--quest-surface-strong)]/95 p-4 shadow-2xl backdrop-blur-xl">
+                <p className="quest-kicker">Zone Layers</p>
+                <div className="mt-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--quest-muted)]">
+                    Size tiers
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {(["S", "M", "L", "XL"] as const).map((tier) => {
+                      const active = visibleZoneSizes.includes(tier);
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() =>
+                            setVisibleZoneSizes((current) =>
+                              current.includes(tier)
+                                ? current.filter((entry) => entry !== tier)
+                                : [...current, tier]
+                            )
+                          }
+                          className={clsx(
+                            "min-h-[38px] rounded-xl border px-3 text-xs font-bold transition",
+                            active
+                              ? "border-[color:var(--quest-accent)] bg-[color:var(--quest-accent)]/15 text-[color:var(--quest-accent)]"
+                              : "border-[color:var(--quest-border)] text-[color:var(--quest-muted)]"
+                          )}
+                        >
+                          {tier}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="mt-4">
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--quest-muted)]">
+                    Distance
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    {[
+                      { value: 2000 as const, label: "2 km" },
+                      { value: 5000 as const, label: "5 km" },
+                      { value: 12000 as const, label: "12 km" }
+                    ].map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setMaxVisibleZoneDistance(option.value)}
+                        className={clsx(
+                          "min-h-[38px] flex-1 rounded-xl border px-3 text-xs font-bold transition",
+                          maxVisibleZoneDistance === option.value
+                            ? "border-[color:var(--quest-accent)] bg-[color:var(--quest-accent)]/15 text-[color:var(--quest-accent)]"
+                            : "border-[color:var(--quest-border)] text-[color:var(--quest-muted)]"
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-4 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowInactiveZones((value) => !value)}
+                    className={clsx(
+                      "flex w-full items-center justify-between rounded-2xl border px-3 py-2.5 text-left text-sm transition",
+                      showInactiveZones
+                        ? "border-[color:var(--quest-accent)]/40 bg-[color:var(--quest-accent)]/10 text-[color:var(--quest-text)]"
+                        : "border-[color:var(--quest-border)] text-[color:var(--quest-muted)]"
+                    )}
+                  >
+                    <span>Inactive zones</span>
+                    <span className="text-xs font-bold uppercase tracking-[0.12em]">
+                      {showInactiveZones ? "On" : "Off"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPermanentZones((value) => !value)}
+                    className={clsx(
+                      "flex w-full items-center justify-between rounded-2xl border px-3 py-2.5 text-left text-sm transition",
+                      showPermanentZones
+                        ? "border-[color:var(--quest-accent)]/40 bg-[color:var(--quest-accent)]/10 text-[color:var(--quest-text)]"
+                        : "border-[color:var(--quest-border)] text-[color:var(--quest-muted)]"
+                    )}
+                  >
+                    <span>Permanent zones</span>
+                    <span className="text-xs font-bold uppercase tracking-[0.12em]">
+                      {showPermanentZones ? "On" : "Off"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTemporaryZones((value) => !value)}
+                    className={clsx(
+                      "flex w-full items-center justify-between rounded-2xl border px-3 py-2.5 text-left text-sm transition",
+                      showTemporaryZones
+                        ? "border-[color:var(--quest-accent)]/40 bg-[color:var(--quest-accent)]/10 text-[color:var(--quest-text)]"
+                        : "border-[color:var(--quest-border)] text-[color:var(--quest-muted)]"
+                    )}
+                  >
+                    <span>Temporary zones</span>
+                    <span className="text-xs font-bold uppercase tracking-[0.12em]">
+                      {showTemporaryZones ? "On" : "Off"}
+                    </span>
+                  </button>
+                </div>
+                {ghostState.isGhostLayerActive && ghostState.overlayPreferences.data ? (
+                  <div className="mt-4 space-y-2 rounded-2xl border border-[color:var(--ghost-border)] bg-[color:var(--ghost-surface)]/85 p-3">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--ghost-accent)]">
+                      Ghost overlays
+                    </p>
+                    {(
+                      [
+                        ["showHauntedZones", "Haunted zones"],
+                        ["showGhostMarkers", "Ghost markers"],
+                        ["showRitualNodes", "Ritual nodes"],
+                        ["showSeasonSignals", "Season markers"],
+                        ["showLorePings", "Lore pings"],
+                        ["showHiddenSignals", "Hidden signals"]
+                      ] as const
+                    ).map(([key, label]) => {
+                      const prefs = ghostState.overlayPreferences.data;
+                      if (!prefs) {
+                        return null;
+                      }
+                      const active = Boolean(prefs[key]);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() =>
+                            ghostState.setOverlayPreferences({
+                              ...prefs,
+                              [key]: !prefs[key]
+                            })
+                          }
+                          className={clsx(
+                            "flex w-full items-center justify-between rounded-2xl border px-3 py-2.5 text-left text-sm transition",
+                            active
+                              ? "border-[color:var(--ghost-accent)]/40 bg-[color:var(--ghost-accent)]/10 text-[color:var(--quest-text)]"
+                              : "border-[color:var(--ghost-border)] text-[color:var(--quest-muted)]"
+                          )}
+                        >
+                          <span>{label}</span>
+                          <span className="text-xs font-bold uppercase tracking-[0.12em]">
+                            {active ? "On" : "Off"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+        </>
+      ) : null}
+
+      {!drawerVisible ? (
       <div className="pointer-events-none fixed left-0 right-0 top-0 z-20 px-2 pt-[calc(env(safe-area-inset-top)+0.4rem)] pb-1 sm:px-3">
         <div className="quest-top-chrome pointer-events-auto flex flex-wrap items-center gap-2 rounded-2xl bg-[color:var(--quest-surface-strong)]/90 px-2 py-2 shadow-sm backdrop-blur-md sm:gap-3 sm:px-3">
           <div className="relative shrink-0" ref={layerPickerRef}>
@@ -3725,12 +4150,12 @@ export function QuestLayerPage({
                 <path d="m6 9 6 6 6-6" />
               </svg>
             </button>
-            {layerPickerOpen && layers.length ? (
+            {layerPickerOpen && selectableLayers.length ? (
               <ul
                 className="absolute left-0 top-full z-50 mt-1 max-h-48 min-w-[200px] overflow-y-auto rounded-xl border border-[color:var(--quest-border)] bg-[color:var(--quest-app-bg)] py-1 shadow-lg"
                 role="listbox"
               >
-                {layers.map((layer) => (
+                {selectableLayers.map((layer) => (
                   <li key={layer.layerId}>
                     <button
                       type="button"
@@ -3765,7 +4190,7 @@ export function QuestLayerPage({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search zones, quests, users…"
-            className="quest-top-chrome-search min-w-0 flex-1 rounded-xl border-0 bg-[color:var(--quest-panel-muted)]/50 px-3 py-2 text-sm text-[color:var(--quest-text)] placeholder:text-[color:var(--quest-muted)] focus:outline-none focus:ring-2 focus:ring-[color:var(--quest-accent)]/40"
+            className="quest-top-chrome-search min-w-0 flex-1 rounded-xl border border-[color:var(--quest-border)] bg-transparent px-3 py-2 text-sm text-[color:var(--quest-text)] placeholder:text-[color:var(--quest-muted)] focus:outline-none focus:ring-2 focus:ring-[color:var(--quest-accent)]/40"
             aria-label="Search"
           />
 
@@ -3852,19 +4277,6 @@ export function QuestLayerPage({
       </div>
       ) : null}
 
-      {fullscreenSectionOpen ? (
-        <div className="pointer-events-auto fixed inset-0 z-[42]">
-          <FullscreenSheet
-            title={fullscreenSectionTitle}
-            onClose={closePanel}
-            onBack={fullscreenOnBack}
-            backLabel="Back to list"
-          >
-            {renderPanelContent()}
-          </FullscreenSheet>
-        </div>
-      ) : null}
-
       <div className="relative z-10 min-h-screen pointer-events-none pt-[calc(env(safe-area-inset-top)+5rem)]">
         <div className="pointer-events-none flex min-h-screen flex-col">
           {notice ? (
@@ -3884,41 +4296,18 @@ export function QuestLayerPage({
             </div>
           ) : null}
 
-          {panelOpen && !fullscreenSectionOpen ? (
-            <>
-              <button
-                type="button"
-                aria-label="Back to map"
-                className="fixed inset-0 z-[18] hidden bg-black/25 lg:block"
-                onClick={closePanel}
-              />
-              <div className="lg:hidden">
-                <BottomSheet
-                  isOpen={panelOpen}
-                  onClose={closePanel}
-                  fillAboveDock
-                  className="px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
-                >
-                  {renderPanelContent()}
-                </BottomSheet>
-              </div>
-              <div
-                className={clsx(
-                  "pointer-events-auto fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+100px)] z-[22] hidden transition duration-300 lg:block",
-                  activePanel === "map"
-                    ? "lg:inset-auto lg:left-6 lg:top-[112px] lg:bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:w-[360px]"
-                    : "lg:inset-auto lg:right-6 lg:top-[112px] lg:bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:w-[380px]",
-                  "translate-y-0 opacity-100 lg:translate-x-0"
-                )}
-                onClick={(e) => e.stopPropagation()}
-              >
-                <div className="flex h-full max-h-full min-h-0 flex-col">
-                  <div className="quest-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                    {renderPanelContent()}
-                  </div>
-                </div>
-              </div>
-            </>
+          {drawerVisible ? (
+            <BottomSheet
+              isOpen={panelOpen}
+              onClose={closePanel}
+              title={drawerPanelTitle}
+              onBack={drawerOnBack}
+              backLabel="Back to list"
+              fillAboveDock
+              className="px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]"
+            >
+              {renderPanelContent()}
+            </BottomSheet>
           ) : null}
 
           {sessionReady && !hasActiveProfile && !loginDismissed ? (
@@ -4046,6 +4435,9 @@ export function QuestLayerPage({
                   onScanTokenChange={setScanToken}
                   photoReference={photoReference}
                   onPhotoReferenceChange={setPhotoReference}
+                  ghostCompatibility={ghostCompatibilityByQuestId[questDetails.quest.questId] ?? null}
+                  ghostAvatar={ghostState.identity.data?.avatar}
+                  ghostRarityScore={ghostState.identity.data?.traits.modifiedRarityScore}
                   className="pb-6"
                 />
               )}
@@ -4054,26 +4446,113 @@ export function QuestLayerPage({
         </div>
       ) : null}
 
-      <footer className="pointer-events-none fixed bottom-0 left-0 right-0 z-[50] flex justify-center pb-[env(safe-area-inset-bottom)] pt-2">
-        <nav className="quest-dock pointer-events-auto">
-          {primaryDock.map((item) => {
-            const Icon = item.icon;
-            const active = item.id === activeDockPanel;
-            return (
+      {ghostState.isGhostLayerActive && selectedGhostPoi && !selectedQuestId ? (
+        <GhostPoiSheet
+          poi={selectedGhostPoi}
+          identity={ghostState.identity.data}
+          ritualInteraction={selectedGhostPoiInteraction}
+          questCompatibilities={ghostState.questCompatibilities}
+          onClose={() => ghostState.clearSelectedPoi()}
+          onCheckIn={selectedGhostPoi.kind === "ritual" ? handleGhostRitualCheckIn : undefined}
+        />
+      ) : null}
+
+      {selectedMapPlayer ? (
+        <div className="pointer-events-auto fixed inset-0 z-[86] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Player detail">
+          <button
+            type="button"
+            aria-label="Close player detail"
+            className="absolute inset-0 bg-black/45 backdrop-blur-[2px]"
+            onClick={() => setSelectedMapPlayerId(null)}
+          />
+          <section className="quest-glass-strong relative z-[87] w-full max-w-sm rounded-3xl p-5 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setSelectedMapPlayerId(null)}
+              className="absolute right-3 top-3 flex h-10 w-10 items-center justify-center rounded-full text-[color:var(--quest-muted)] transition hover:bg-white/10 hover:text-[color:var(--quest-text)]"
+              aria-label="Close"
+            >
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M17.3 5.3a1 1 0 0 1 1.4 1.4L13.41 12l5.3 5.3a1 1 0 0 1-1.42 1.4L12 13.41l-5.3 5.3a1 1 0 1 1-1.4-1.42L10.59 12l-5.3-5.3a1 1 0 0 1 1.42-1.4L12 10.59l5.3-5.3Z" />
+              </svg>
+            </button>
+            <div className="flex items-center gap-4">
+              <img
+                src={selectedMapPlayer.avatarImageUrl ?? avatarPlaceholderUrl(selectedMapPlayer.walletAddress ?? selectedMapPlayer.playerId)}
+                alt=""
+                className="h-16 w-16 rounded-full object-cover ring-2 ring-[color:var(--quest-accent)]/30"
+              />
+              <div className="min-w-0 flex-1 pr-8">
+                <p className="text-lg font-bold text-[color:var(--quest-text)]">{selectedMapPlayer.nickname}</p>
+                <p className="mt-1 text-xs text-[color:var(--quest-muted)]">
+                  {selectedMapPlayer.walletAddress
+                    ? `${selectedMapPlayer.walletAddress.slice(0, 8)}…${selectedMapPlayer.walletAddress.slice(-4)}`
+                    : selectedMapPlayer.playerId}
+                </p>
+                <p className="mt-1 text-xs text-[color:var(--quest-muted)]">
+                  ~{Math.round(
+                    distanceMeters(simulation.playerPosition, {
+                      latitude: selectedMapPlayer.latitude,
+                      longitude: selectedMapPlayer.longitude
+                    })
+                  )}{" "}
+                  m away
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-3">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => handleDockSelect(item.id)}
-                className={clsx("quest-tab", active && "quest-tab-active")}
-                aria-label={item.label}
+                onClick={() => setSelectedMapPlayerId(null)}
+                className="quest-secondary rounded-2xl py-3"
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="max-w-[4.5rem] truncate text-[9px] sm:max-w-none sm:text-[10px]">{item.label}</span>
+                Close
               </button>
-            );
-          })}
-        </nav>
-      </footer>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!hasActiveProfile) {
+                    setSelectedMapPlayerId(null);
+                    setLoginDismissed(false);
+                    return;
+                  }
+                  if (!selectedMapPlayer.walletAddress) {
+                    return;
+                  }
+                  setSelectedMapPlayerId(null);
+                  setSelectedPeer(selectedMapPlayer.walletAddress);
+                  showPanel("messages", { open: true, chatThread: true });
+                }}
+                disabled={!selectedMapPlayer.walletAddress}
+                className="quest-primary rounded-2xl py-3"
+              >
+                {hasActiveProfile ? "Write message" : "Create profile"}
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      <footer className="pointer-events-none fixed bottom-0 left-0 right-0 z-[80] flex justify-center pb-[calc(24px+env(safe-area-inset-bottom))] pt-2">
+          <nav className="quest-dock pointer-events-auto">
+            {primaryDock.map((item) => {
+              const Icon = item.icon;
+              const active = item.id === activeDockPanel;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleDockSelect(item.id)}
+                  className={clsx("quest-tab", active && "quest-tab-active")}
+                  aria-label={item.label}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="max-w-[4.5rem] truncate text-[9px] sm:max-w-none sm:text-[10px]">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </footer>
     </main>
   );
 }

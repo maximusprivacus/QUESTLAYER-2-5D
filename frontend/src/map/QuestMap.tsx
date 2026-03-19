@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import maplibregl, { type GeoJSONSource } from "maplibre-gl";
+import maplibregl, { type ExpressionSpecification, type GeoJSONSource } from "maplibre-gl";
 import type { Feature, FeatureCollection, Point, Polygon, Position } from "geojson";
 
 import {
@@ -20,7 +20,8 @@ import type {
   ZoneSummary
 } from "../game/types";
 import { distanceMeters } from "../utils/geo";
-import { getQuestLayerMapStyle, type QuestLayerTheme } from "./mapStyle";
+import type { QuestMapExtension } from "./extensions";
+import { addEnhanced3DLayers, getQuestLayerMapStyle, type QuestLayerTheme } from "./mapStyle";
 import { PLZEN_POIS } from "./plzenPois";
 import { ZoneThreeLayer } from "./ZoneThreeLayer";
 
@@ -85,10 +86,65 @@ function zonesToGeoJson(zones: ZoneSummary[]): FeatureCollection<Point> {
       properties: {
         zoneId: zone.zoneId,
         status: zone.status ?? "available",
-        hasMoneyQuest: zone.quests.some((quest) => quest.questCategory === "money")
+        hasMoneyQuest: zone.quests.some((quest) => quest.questCategory === "money"),
+        sizeTier: zone.sizeTier ?? "M",
+        dropPct: zone.dropRatePct ?? 50
       }
     }))
   };
+}
+
+function zoneTierColorExpression(): ExpressionSpecification {
+  return [
+    "match",
+    ["get", "sizeTier"],
+    "S",
+    "#2dd4bf",
+    "M",
+    "#60a5fa",
+    "L",
+    "#f59e0b",
+    "XL",
+    "#f472b6",
+    "#60a5fa"
+  ];
+}
+
+function zoneRewardSignalExpression(): ExpressionSpecification {
+  return [
+    "*",
+    ["/", ["coalesce", ["get", "dropPct"], 50], 100],
+    [
+      "match",
+      ["get", "sizeTier"],
+      "S",
+      1,
+      "M",
+      0.84,
+      "L",
+      0.68,
+      "XL",
+      0.52,
+      0.84
+    ]
+  ];
+}
+
+function zoneFillOpacityExpression(
+  theme: QuestLayerTheme,
+  selected = false
+): ExpressionSpecification {
+  const min = theme === "light" ? (selected ? 0.18 : 0.08) : selected ? 0.16 : 0.1;
+  const max = theme === "light" ? (selected ? 0.42 : 0.28) : selected ? 0.36 : 0.24;
+  return [
+    "interpolate",
+    ["linear"],
+    zoneRewardSignalExpression(),
+    0,
+    min,
+    1,
+    max
+  ];
 }
 
 function questPinsToGeoJson(
@@ -146,7 +202,9 @@ function nearbyPlayersToGeoJson(players: MapPlayerPresence[]): FeatureCollection
       },
       properties: {
         playerId: player.playerId,
+        walletAddress: player.walletAddress ?? "",
         nickname: player.nickname,
+        avatarImageUrl: player.avatarImageUrl ?? "",
         heading: player.heading,
         pulse: player.pulse
       }
@@ -192,118 +250,113 @@ function buildPlayerReachCircle(center: Coordinates): Feature<Polygon> {
   };
 }
 
-function buildRoundedZoneRing(zone: ZoneSummary, shapeSeed?: number | null): Position[] {
-  const random = mulberry32((shapeSeed ?? zone.shapeSeed ?? 0) + 17);
-  const vertices = 22;
-  const ring: Position[] = [];
-  const minRadius = zone.radius * 0.75;
-  const maxRadius = zone.radius * 1.16;
+function chaikinSmooth(ring: Position[], iterations: number): Position[] {
+  let pts = ring.slice(0, -1);
+  for (let iter = 0; iter < iterations; iter++) {
+    const next: Position[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      next.push(
+        [a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25] as Position,
+        [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75] as Position
+      );
+    }
+    pts = next;
+  }
+  pts.push(pts[0]);
+  return pts;
+}
 
-  for (let index = 0; index < vertices; index += 1) {
-    const angle = (Math.PI * 2 * index) / vertices;
-    const wobble = 0.86 + random() * 0.32;
-    const radialMeters = Math.max(minRadius, Math.min(maxRadius, zone.radius * wobble));
-    const east = Math.cos(angle) * radialMeters;
-    const north = Math.sin(angle) * radialMeters;
+function generateZoneRing(
+  center: Coordinates,
+  radiusMeters: number,
+  seed: number
+): Position[] {
+  const rng = mulberry32(seed + 17);
+  const segmentCount = 18;
+  const ring: Position[] = [];
+
+  for (let i = 0; i < segmentCount; i++) {
+    const a = (2 * Math.PI * i) / segmentCount;
+    const r = radiusMeters * (0.80 + rng() * 0.40);
     ring.push(
-      metersOffsetToLngLat(
-        { latitude: zone.latitude, longitude: zone.longitude },
-        east,
-        north
-      )
+      metersOffsetToLngLat(center, Math.cos(a) * r, Math.sin(a) * r)
     );
   }
 
-  if (ring.length > 0) {
-    ring.push(ring[0]);
-  }
-
-  return ring;
+  ring.push(ring[0]);
+  return chaikinSmooth(ring, 3);
 }
 
-function parsePolygonFromGeometry(
-  zone: ZoneSummary,
-  geometry: ZoneGeometryRecord | undefined
-): Position[] | null {
-  if (!geometry || geometry.geometryKind !== "polygon") {
-    return null;
-  }
+function extractBackendRing(geometry: ZoneGeometryRecord | undefined): Position[] | null {
+  if (!geometry || geometry.geometryKind !== "polygon" || !geometry.polygonJson) return null;
 
-  if (
-    !geometry.polygonJson ||
-    typeof geometry.polygonJson !== "object" ||
-    !("coordinates" in (geometry.polygonJson as Record<string, unknown>))
-  ) {
-    return null;
-  }
+  const pj = geometry.polygonJson as Record<string, unknown>;
+  if (typeof pj !== "object" || !("coordinates" in pj)) return null;
 
-  const coordinates = (geometry.polygonJson as { coordinates?: unknown }).coordinates;
-  if (!Array.isArray(coordinates) || !Array.isArray(coordinates[0])) {
-    return null;
-  }
+  const coords = (pj as { coordinates?: unknown }).coordinates;
+  if (!Array.isArray(coords) || !Array.isArray(coords[0])) return null;
 
-  const firstRing = coordinates[0];
-  if (!Array.isArray(firstRing) || firstRing.length < 3) {
-    return null;
-  }
+  const raw: unknown[] = coords[0];
+  if (raw.length < 3) return null;
 
-  const ring = firstRing
-    .map((entry) => {
-      if (!Array.isArray(entry) || entry.length < 2) {
-        return null;
-      }
-      const longitude = Number(entry[0]);
-      const latitude = Number(entry[1]);
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        return null;
-      }
-      return [longitude, latitude] as Position;
-    })
-    .filter((entry): entry is Position => entry !== null);
-
-  if (ring.length < 3) {
-    return null;
+  const ring: Position[] = [];
+  for (const pt of raw) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    const lng = Number(pt[0]);
+    const lat = Number(pt[1]);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
+    ring.push([lng, lat] as Position);
   }
+  if (ring.length < 3) return null;
 
   if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) {
     ring.push(ring[0]);
   }
-
   return ring;
 }
 
-function zonePolygonsToGeoJson(
+type ZoneRingMap = Map<string, number[][]>;
+
+function buildZonePolygonCollection(
   zones: ZoneSummary[],
-  zoneGeometries: ZoneGeometryRecord[],
-  selectedZoneId: string | null
+  geometries: ZoneGeometryRecord[],
+  selectedZoneId: string | null,
+  ringMapOut?: ZoneRingMap
 ): FeatureCollection<Polygon> {
-  const geometryByZone = new Map(zoneGeometries.map((entry) => [entry.zoneId, entry]));
+  const geoMap = new Map(geometries.map((g) => [g.zoneId, g]));
 
-  return {
-    type: "FeatureCollection",
-    features: zones.map((zone) => {
-      const geometry = geometryByZone.get(zone.zoneId);
-      const ring =
-        parsePolygonFromGeometry(zone, geometry) ??
-        buildRoundedZoneRing(zone, geometry?.shapeSeed ?? zone.shapeSeed);
+  const features: Feature<Polygon>[] = [];
+  for (const zone of zones) {
+    const geo = geoMap.get(zone.zoneId);
+    const backendRing = extractBackendRing(geo);
+    const ring = backendRing
+      ? chaikinSmooth(backendRing, 2)
+      : generateZoneRing(
+          { latitude: zone.latitude, longitude: zone.longitude },
+          zone.radius,
+          geo?.shapeSeed ?? zone.shapeSeed ?? 0
+        );
 
-      return {
-        type: "Feature",
-        geometry: {
-          type: "Polygon",
-          coordinates: [ring]
-        },
-        properties: {
-          zoneId: zone.zoneId,
-          status: zone.status ?? "available",
-          selected: zone.zoneId === selectedZoneId ? 1 : 0,
-          sizeTier: zone.sizeTier ?? "M",
-          dropPct: zone.dropRatePct ?? 50,
-          zoneKind: zone.zoneKind ?? "standard"
-        }
-      };
-    })
-  };
+    ringMapOut?.set(zone.zoneId, ring);
+
+    features.push({
+      type: "Feature",
+      geometry: { type: "Polygon", coordinates: [ring] },
+      properties: {
+        zoneId: zone.zoneId,
+        status: zone.status ?? "available",
+        selected: zone.zoneId === selectedZoneId ? 1 : 0,
+        sizeTier: zone.sizeTier ?? "M",
+        dropPct: zone.dropRatePct ?? 50,
+        zoneKind: zone.zoneKind ?? "standard",
+        hasMoneyQuest: zone.quests.some((q) => q.questCategory === "money") ? 1 : 0
+      }
+    });
+  }
+
+  return { type: "FeatureCollection", features };
 }
 
 function headingBetween(from: Coordinates, to: Coordinates) {
@@ -317,6 +370,10 @@ function headingBetween(from: Coordinates, to: Coordinates) {
 function blendBearing(current: number, target: number, factor: number) {
   const delta = ((((target - current) % 360) + 540) % 360) - 180;
   return current + delta * factor;
+}
+
+function normalizeBearing(bearing: number) {
+  return ((bearing % 360) + 360) % 360;
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -361,6 +418,7 @@ export function QuestMap({
   standaloneQuests = [],
   zoneGeometries,
   nearbyPlayers,
+  extensions = [],
   selectedZoneId,
   playerPosition,
   cameraMode,
@@ -369,16 +427,19 @@ export function QuestMap({
   playerAvatarUrl,
   onPlayerMove,
   onSelectZone,
+  onSelectNearbyPlayer,
   onSelectQuestPin,
   createMapPickMode,
   onCreateMapPick,
   onResetView,
-  resetViewTrigger
+  resetViewTrigger,
+  onCameraBearingChange
 }: {
   zones: ZoneSummary[];
   standaloneQuests?: QuestSummary[];
   zoneGeometries: ZoneGeometryRecord[];
   nearbyPlayers: MapPlayerPresence[];
+  extensions?: QuestMapExtension[];
   selectedZoneId: string | null;
   playerPosition: Coordinates;
   cameraMode: "follow" | "top";
@@ -387,11 +448,13 @@ export function QuestMap({
   playerAvatarUrl?: string | null;
   onPlayerMove: (position: Coordinates) => void;
   onSelectZone: (zoneId: string) => void;
+  onSelectNearbyPlayer?: (playerId: string) => void;
   onSelectQuestPin?: (questId: string, zoneId: string) => void;
   createMapPickMode?: boolean;
   onCreateMapPick?: (position: Coordinates) => void;
   onResetView?: () => void;
   resetViewTrigger?: number;
+  onCameraBearingChange?: (bearing: number) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -403,23 +466,40 @@ export function QuestMap({
   const standaloneQuestsRef = useRef<QuestSummary[]>(standaloneQuests);
   const zoneGeometriesRef = useRef<ZoneGeometryRecord[]>(zoneGeometries);
   const nearbyPlayersRef = useRef<MapPlayerPresence[]>(nearbyPlayers);
+  const extensionsRef = useRef<QuestMapExtension[]>(extensions);
   const onPlayerMoveRef = useRef(onPlayerMove);
   const onSelectZoneRef = useRef(onSelectZone);
+  const onSelectNearbyPlayerRef = useRef(onSelectNearbyPlayer);
   const onSelectQuestPinRef = useRef(onSelectQuestPin);
   const createMapPickModeRef = useRef(Boolean(createMapPickMode));
   const onCreateMapPickRef = useRef(onCreateMapPick);
+  const onCameraBearingChangeRef = useRef(onCameraBearingChange);
   const lastPlayerPositionRef = useRef<Coordinates | null>(playerPosition);
   const lastCameraSyncRef = useRef<{
     timestamp: number;
     position: Coordinates;
     bearing: number;
   } | null>(null);
+  const smoothBearingRef = useRef<number | null>(null);
   const themeRef = useRef<QuestLayerTheme>(theme);
   const playerLayerIdRef = useRef(playerLayerId);
   const playerAvatarUrlRef = useRef(playerAvatarUrl);
   const previousCameraModeRef = useRef<"follow" | "top">(cameraMode);
+  const prevThemeRef = useRef<QuestLayerTheme>(theme);
   const [fallbackMode, setFallbackMode] = useState(false);
   const [bearing, setBearing] = useState(0);
+
+  const syncExtensions = (map: maplibregl.Map) => {
+    extensionsRef.current.forEach((extension) => {
+      extension.ensureLayers({ map, theme: themeRef.current });
+      extension.sync({ map, theme: themeRef.current });
+    });
+  };
+
+  const getExtensionInteractiveLayerIds = () =>
+    extensionsRef.current
+      .filter((extension) => extension.isEnabled)
+      .flatMap((extension) => extension.getInteractiveLayerIds());
 
   useEffect(() => {
     selectedZoneIdRef.current = selectedZoneId;
@@ -442,12 +522,24 @@ export function QuestMap({
   }, [nearbyPlayers]);
 
   useEffect(() => {
+    extensionsRef.current = extensions;
+  }, [extensions]);
+
+  useEffect(() => {
     onPlayerMoveRef.current = onPlayerMove;
   }, [onPlayerMove]);
 
   useEffect(() => {
     onSelectZoneRef.current = onSelectZone;
   }, [onSelectZone]);
+
+  useEffect(() => {
+    onSelectNearbyPlayerRef.current = onSelectNearbyPlayer;
+  }, [onSelectNearbyPlayer]);
+
+  useEffect(() => {
+    onCameraBearingChangeRef.current = onCameraBearingChange;
+  }, [onCameraBearingChange]);
 
   useEffect(() => {
     themeRef.current = theme;
@@ -467,15 +559,24 @@ export function QuestMap({
     }
 
     const configureMapStyle = (map: maplibregl.Map) => {
+      const emptyFc: FeatureCollection<Polygon> = { type: "FeatureCollection", features: [] };
+      const light = themeRef.current === "light";
+      const initRingMap: ZoneRingMap = new Map();
+
       if (!map.getSource("zone-polygons")) {
-        map.addSource("zone-polygons", {
-          type: "geojson",
-          data: zonePolygonsToGeoJson(
+        map.addSource("zone-polygons", { type: "geojson", data: emptyFc });
+      }
+
+      const src = map.getSource("zone-polygons") as GeoJSONSource | undefined;
+      if (src) {
+        src.setData(
+          buildZonePolygonCollection(
             zonesRef.current,
             zoneGeometriesRef.current,
-            selectedZoneIdRef.current
+            selectedZoneIdRef.current,
+            initRingMap
           )
-        });
+        );
       }
 
       if (!map.getSource("player-reach")) {
@@ -491,23 +592,13 @@ export function QuestMap({
           type: "fill",
           source: "zone-polygons",
           paint: {
-            "fill-color": [
-              "match",
-              ["get", "status"],
-              "inside",
-              "#24c2ab",
-              "nearby",
-              "#6fbcff",
-              "completed",
-              "#89e0bd",
-              "#ff6f84"
-            ],
+            "fill-color": zoneTierColorExpression(),
             "fill-opacity": [
               "case",
               ["==", ["get", "selected"], 1],
-              themeRef.current === "light" ? 0.33 : 0.3,
-              themeRef.current === "light" ? 0.19 : 0.17
-            ]
+              light ? 0.34 : 0.28,
+              light ? 0.22 : 0.18
+            ] as ExpressionSpecification
           }
         });
       }
@@ -521,25 +612,37 @@ export function QuestMap({
             "line-color": [
               "case",
               ["==", ["get", "selected"], 1],
-              themeRef.current === "light" ? "#14532d" : "#f5fbff",
-              ["==", ["get", "zoneKind"], "event"],
-              "#fde047",
-              ["==", ["get", "zoneKind"], "staker_gate"],
-              "#c084fc",
-              themeRef.current === "light" ? "#0f766e" : "rgba(245,251,255,0.78)"
-            ],
+              light ? "#082f49" : "#f8fafc",
+              ["==", ["get", "status"], "inside"],
+              light ? "#0f766e" : "#34d399",
+              ["==", ["get", "status"], "nearby"],
+              light ? "#0284c7" : "#38bdf8",
+              ["==", ["get", "status"], "completed"],
+              light ? "#059669" : "#6ee7b7",
+              ["==", ["get", "hasMoneyQuest"], 1],
+              light ? "#b8860b" : "#fbbf24",
+              [
+                "match",
+                ["get", "sizeTier"],
+                "S", light ? "#1a9e8f" : "#1f997e",
+                "M", light ? "#3b7dd8" : "#4080c0",
+                "L", light ? "#c67f09" : "#d4920a",
+                "XL", light ? "#d14d95" : "#c04888",
+                light ? "#3b7dd8" : "#4080c0"
+              ]
+            ] as ExpressionSpecification,
             "line-width": [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              10,
-              0.8,
-              14,
-              1.4,
-              16,
-              2.2
-            ],
-            "line-opacity": themeRef.current === "light" ? 0.78 : 0.74
+              "case",
+              ["==", ["get", "selected"], 1],
+              3.4,
+              2
+            ] as ExpressionSpecification,
+            "line-opacity": [
+              "case",
+              ["==", ["get", "selected"], 1],
+              0.96,
+              light ? 0.7 : 0.55
+            ] as ExpressionSpecification
           }
         });
       }
@@ -550,9 +653,9 @@ export function QuestMap({
           type: "fill",
           source: "player-reach",
           paint: {
-            "fill-color": themeRef.current === "light" ? "#0f766e" : "#38bdf8",
-            "fill-opacity": themeRef.current === "light" ? 0.08 : 0.1,
-            "fill-outline-color": themeRef.current === "light" ? "#0f766e" : "#38bdf8"
+            "fill-color": light ? "#0f766e" : "#38bdf8",
+            "fill-opacity": light ? 0.08 : 0.1,
+            "fill-outline-color": light ? "#0f766e" : "#38bdf8"
           }
         });
       }
@@ -564,16 +667,30 @@ export function QuestMap({
         });
       }
 
+      if (!map.getLayer("poi-landmarks-glow")) {
+        map.addLayer({
+          id: "poi-landmarks-glow",
+          type: "circle",
+          source: "poi-landmarks",
+          paint: {
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 6, 14, 12, 17, 16],
+            "circle-color": themeRef.current === "light" ? "#f59e0b" : "#fbbf24",
+            "circle-opacity": 0.18,
+            "circle-blur": 1
+          }
+        });
+      }
+
       if (!map.getLayer("poi-landmarks")) {
         map.addLayer({
           id: "poi-landmarks",
           type: "circle",
           source: "poi-landmarks",
           paint: {
-            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 2.5, 14, 5, 17, 6],
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 14, 5.5, 17, 7],
             "circle-color": themeRef.current === "light" ? "#d97706" : "#fbbf24",
-            "circle-opacity": 0.88,
-            "circle-stroke-width": 1,
+            "circle-opacity": 0.92,
+            "circle-stroke-width": 1.2,
             "circle-stroke-color": themeRef.current === "light" ? "#fffbeb" : "#292524"
           }
         });
@@ -612,8 +729,9 @@ export function QuestMap({
           id: "quest-pin-dots",
           type: "circle",
           source: "quest-pins",
+          maxzoom: 13,
           paint: {
-            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3.5, 14, 5.5, 17, 7],
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3.5, 13, 5.5],
             "circle-color": "#a78bfa",
             "circle-stroke-width": 1.2,
             "circle-stroke-color": "rgba(255,255,255,0.92)",
@@ -699,41 +817,43 @@ export function QuestMap({
             "circle-opacity": 0.001
           }
         });
+        /* zone-hit-area stays at all zooms for click handling */
 
         map.addLayer({
           id: "zone-points",
           type: "circle",
           source: "zone-points",
           filter: ["!", ["has", "point_count"]],
+          maxzoom: 13,
           paint: {
             "circle-radius": [
+              "case",
+              ["==", ["get", "selected"], 1],
+              ["interpolate", ["linear"], ["zoom"], 10, 5.5, 13, 10],
+              ["interpolate", ["linear"], ["zoom"], 10, 4, 13, 8]
+            ] as ExpressionSpecification,
+            "circle-color": zoneTierColorExpression(),
+            "circle-stroke-color": [
+              "case",
+              ["==", ["get", "selected"], 1],
+              themeRef.current === "light" ? "#082f49" : "#ffffff",
+              themeRef.current === "light" ? "#073642" : "#f7fbff"
+            ] as ExpressionSpecification,
+            "circle-stroke-width": [
+              "case",
+              ["==", ["get", "selected"], 1],
+              2,
+              1.2
+            ] as ExpressionSpecification,
+            "circle-opacity": [
               "interpolate",
               ["linear"],
-              ["zoom"],
-              10,
-              4,
-              14,
-              8
-            ],
-            "circle-color": [
-              "case",
-              ["==", ["get", "hasMoneyQuest"], true],
-              "#f5b341",
-              [
-                "match",
-                ["get", "status"],
-                "inside",
-                "#3bcab2",
-                "nearby",
-                "#77b9ff",
-                "completed",
-                "#8fe4c8",
-                "#ff7585"
-              ]
-            ],
-            "circle-stroke-color": themeRef.current === "light" ? "#073642" : "#f7fbff",
-            "circle-stroke-width": 1.2,
-            "circle-opacity": themeRef.current === "light" ? 0.9 : 0.82
+              zoneRewardSignalExpression(),
+              0,
+              themeRef.current === "light" ? 0.72 : 0.64,
+              1,
+              themeRef.current === "light" ? 0.95 : 0.86
+            ]
           }
         });
       }
@@ -743,26 +863,6 @@ export function QuestMap({
         if (questIcon) {
           map.addImage("quest-icon", questIcon);
         }
-      } else if (!map.getLayer("quest-icons")) {
-        map.addLayer({
-          id: "quest-icons",
-          type: "symbol",
-          source: "zone-points",
-          filter: ["!", ["has", "point_count"]],
-          layout: {
-            "icon-image": "quest-icon",
-            "icon-size": [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              10,
-              0.2,
-              15,
-              0.32
-            ],
-            "icon-allow-overlap": true
-          }
-        });
       }
 
       if (map.hasImage("quest-icon") && !map.getLayer("quest-icons")) {
@@ -771,6 +871,7 @@ export function QuestMap({
           type: "symbol",
           source: "zone-points",
           filter: ["!", ["has", "point_count"]],
+          maxzoom: 13,
           layout: {
             "icon-image": "quest-icon",
             "icon-size": [
@@ -779,13 +880,15 @@ export function QuestMap({
               ["zoom"],
               10,
               0.2,
-              15,
-              0.32
+              13,
+              0.28
             ],
             "icon-allow-overlap": true
           }
         });
       }
+
+      syncExtensions(map);
 
       if (!map.getSource("nearby-players")) {
         map.addSource("nearby-players", {
@@ -799,6 +902,7 @@ export function QuestMap({
           id: "nearby-player-glow",
           type: "circle",
           source: "nearby-players",
+          maxzoom: 13,
           paint: {
             "circle-radius": [
               "interpolate",
@@ -828,6 +932,7 @@ export function QuestMap({
           id: "nearby-player-dot",
           type: "circle",
           source: "nearby-players",
+          maxzoom: 13,
           paint: {
             "circle-radius": [
               "interpolate",
@@ -846,12 +951,23 @@ export function QuestMap({
         });
       }
 
-      threeLayerRef.current = new ZoneThreeLayer(
+      addEnhanced3DLayers(map, themeRef.current);
+
+      const layer = new ZoneThreeLayer(
         zonesRef.current,
-        lastPlayerPositionRef.current ?? PLZEN_CENTER
+        lastPlayerPositionRef.current ?? PLZEN_CENTER,
+        nearbyPlayersRef.current
       );
-      if (!map.getLayer(threeLayerRef.current.id)) {
-        map.addLayer(threeLayerRef.current);
+      layer.setData(
+        zonesRef.current,
+        standaloneQuestsRef.current,
+        lastPlayerPositionRef.current ?? PLZEN_CENTER,
+        nearbyPlayersRef.current,
+        initRingMap
+      );
+      threeLayerRef.current = layer;
+      if (!map.getLayer(layer.id)) {
+        map.addLayer(layer);
       }
     };
 
@@ -864,7 +980,9 @@ export function QuestMap({
         center: [PLZEN_CENTER.longitude, PLZEN_CENTER.latitude],
         zoom: DEFAULT_ZOOM,
         pitch: DEFAULT_PITCH,
-        bearing: DEFAULT_BEARING
+        bearing: DEFAULT_BEARING,
+        maxPitch: 60,
+        canvasContextAttributes: { antialias: true }
       });
     } catch (error) {
       console.info("QuestMap fallback enabled because WebGL could not initialize.", error);
@@ -920,7 +1038,27 @@ export function QuestMap({
         return;
       }
 
+      const playerFeatures = map.queryRenderedFeatures(event.point, {
+        layers: ["nearby-player-glow", "nearby-player-dot"]
+      });
+      const playerHit = playerFeatures.find((entry) =>
+        ["nearby-player-glow", "nearby-player-dot"].includes(entry.layer?.id ?? "")
+      ) as Feature<Point> | undefined;
+      const playerId = playerHit?.properties?.playerId;
+      if (typeof playerId === "string" && onSelectNearbyPlayerRef.current) {
+        onSelectNearbyPlayerRef.current(playerId);
+        return;
+      }
+
+      for (const extension of extensionsRef.current) {
+        if (extension.isEnabled && extension.handleClick?.({ map, event, theme: themeRef.current })) {
+          return;
+        }
+      }
+
       const interactiveLayers = [
+        "nearby-player-glow",
+        "nearby-player-dot",
         "zone-clusters",
         "zone-cluster-count",
         "zone-polygons-fill",
@@ -929,6 +1067,7 @@ export function QuestMap({
         "zone-points",
         "quest-icons"
       ];
+      interactiveLayers.unshift(...getExtensionInteractiveLayerIds());
       const features = map.queryRenderedFeatures(event.point, {
         layers: interactiveLayers
       });
@@ -983,6 +1122,20 @@ export function QuestMap({
         latitude: event.lngLat.lat,
         longitude: event.lngLat.lng
       };
+      const nearestPlayer = nearbyPlayersRef.current
+        .map((player) => ({
+          player,
+          distance: distanceMeters(clickedPosition, {
+            latitude: player.latitude,
+            longitude: player.longitude
+          })
+        }))
+        .sort((left, right) => left.distance - right.distance)[0];
+      if (nearestPlayer && nearestPlayer.distance < 80 && onSelectNearbyPlayerRef.current) {
+        onSelectNearbyPlayerRef.current(nearestPlayer.player.playerId);
+        return;
+      }
+
       const nearest = zonesRef.current
         .map((zone) => ({
           zone,
@@ -999,17 +1152,21 @@ export function QuestMap({
     });
 
     map.on("mousemove", (event) => {
+      const interactiveLayers = [
+        "nearby-player-glow",
+        "nearby-player-dot",
+        "zone-clusters",
+        "zone-cluster-count",
+        "zone-polygons-fill",
+        "zone-polygons-line",
+        "zone-hit-area",
+        "zone-points",
+        "quest-icons"
+      ];
+      interactiveLayers.unshift(...getExtensionInteractiveLayerIds());
       const feature = map
         .queryRenderedFeatures(event.point, {
-          layers: [
-            "zone-clusters",
-            "zone-cluster-count",
-            "zone-polygons-fill",
-            "zone-polygons-line",
-            "zone-hit-area",
-            "zone-points",
-            "quest-icons"
-          ]
+          layers: interactiveLayers
         })
         .find(Boolean);
       map.getCanvas().style.cursor = feature ? "pointer" : "";
@@ -1042,6 +1199,11 @@ export function QuestMap({
       return;
     }
 
+    if (prevThemeRef.current === theme) {
+      return;
+    }
+    prevThemeRef.current = theme;
+
     map.setStyle(getQuestLayerMapStyle(theme), {
       diff: false
     });
@@ -1053,6 +1215,10 @@ export function QuestMap({
     }
 
     playerMarkerRef.current?.setLngLat([playerPosition.longitude, playerPosition.latitude]);
+    const markerEl = playerMarkerRef.current?.getElement?.();
+    if (markerEl) {
+      (markerEl as HTMLElement).style.visibility = cameraMode === "follow" ? "hidden" : "visible";
+    }
     const map = mapRef.current;
     if (!map || cameraMode !== "follow") {
       lastPlayerPositionRef.current = playerPosition;
@@ -1060,36 +1226,36 @@ export function QuestMap({
     }
 
     const previousPosition = lastPlayerPositionRef.current;
-    const syncState = lastCameraSyncRef.current;
-    const now = performance.now();
     const movedDistance = previousPosition ? distanceMeters(previousPosition, playerPosition) : 0;
-    const timeSinceSync = syncState ? now - syncState.timestamp : Number.POSITIVE_INFINITY;
 
-    let nextBearing = map.getBearing();
-    if (previousPosition && movedDistance > 0.5) {
-      nextBearing = headingBetween(previousPosition, playerPosition);
-    } else if (syncState) {
-      nextBearing = syncState.bearing;
+    if (smoothBearingRef.current == null) {
+      smoothBearingRef.current = normalizeBearing(map.getBearing());
     }
 
-    if (!syncState || movedDistance > 0.5 || timeSinceSync > 80) {
-      const cameraBearing = blendBearing(map.getBearing(), nextBearing, 0.68);
-      map.easeTo({
-        center: [playerPosition.longitude, playerPosition.latitude],
-        bearing: cameraBearing,
-        pitch: FOLLOW_PITCH,
-        zoom: Math.max(map.getZoom(), FOLLOW_ZOOM),
-        offset: [0, 180],
-        duration: 360,
-        essential: true
-      });
-
-      lastCameraSyncRef.current = {
-        timestamp: now,
-        position: playerPosition,
-        bearing: cameraBearing
-      };
+    if (previousPosition && movedDistance > 0.3) {
+      const targetBearing = headingBetween(previousPosition, playerPosition);
+      smoothBearingRef.current = blendBearing(smoothBearingRef.current, targetBearing, 0.05);
     }
+
+    map.easeTo({
+      center: [playerPosition.longitude, playerPosition.latitude],
+      bearing: smoothBearingRef.current,
+      pitch: FOLLOW_PITCH,
+      zoom: Math.max(map.getZoom(), FOLLOW_ZOOM),
+      duration: 100,
+      easing: (t: number) => t
+    });
+    map.setPadding({ top: 0, left: 0, right: 0, bottom: 220 });
+
+    threeLayerRef.current?.updatePlayerPosition(playerPosition);
+
+    onCameraBearingChangeRef.current?.(smoothBearingRef.current);
+
+    lastCameraSyncRef.current = {
+      timestamp: performance.now(),
+      position: playerPosition,
+      bearing: smoothBearingRef.current
+    };
 
     lastPlayerPositionRef.current = playerPosition;
   }, [cameraMode, playerPosition.latitude, playerPosition.longitude]);
@@ -1120,12 +1286,15 @@ export function QuestMap({
         essential: true
       });
       lastCameraSyncRef.current = null;
+      smoothBearingRef.current = null;
     } else {
       const syncState = lastCameraSyncRef.current;
       const bearing = syncState?.bearing ?? DEFAULT_BEARING;
+      const currentZoom = map.getZoom();
+      smoothBearingRef.current = bearing;
       map.easeTo({
         center: [playerPosition.longitude, playerPosition.latitude],
-        zoom: FOLLOW_ZOOM,
+        zoom: currentZoom,
         bearing,
         pitch: FOLLOW_PITCH,
         duration: 400,
@@ -1160,9 +1329,11 @@ export function QuestMap({
         essential: true
       });
       lastCameraSyncRef.current = null;
+      smoothBearingRef.current = null;
     } else {
       const syncState = lastCameraSyncRef.current;
       const bearing = syncState?.bearing ?? DEFAULT_BEARING;
+      smoothBearingRef.current = bearing;
       map.easeTo({
         center: [playerPosition.longitude, playerPosition.latitude],
         zoom: FOLLOW_ZOOM,
@@ -1190,10 +1361,16 @@ export function QuestMap({
       return;
     }
 
-    const polygonSource = map.getSource("zone-polygons") as GeoJSONSource | undefined;
-    polygonSource?.setData(
-      zonePolygonsToGeoJson(zones, zoneGeometries, selectedZoneIdRef.current)
-    );
+    const ringMap: ZoneRingMap = new Map();
+    const polygonGj = buildZonePolygonCollection(zones, zoneGeometries, selectedZoneIdRef.current, ringMap);
+    let polygonSource = map.getSource("zone-polygons") as GeoJSONSource | undefined;
+    if (!polygonSource) {
+      try {
+        map.addSource("zone-polygons", { type: "geojson", data: polygonGj });
+        polygonSource = map.getSource("zone-polygons") as GeoJSONSource | undefined;
+      } catch (_) { /* source may exist from style.load race */ }
+    }
+    polygonSource?.setData(polygonGj);
 
     const source = map.getSource("zone-points") as GeoJSONSource | undefined;
     source?.setData(zonesToGeoJson(zones));
@@ -1201,7 +1378,14 @@ export function QuestMap({
     pinSource?.setData(questPinsToGeoJson(zones, standaloneQuests));
     const playersSource = map.getSource("nearby-players") as GeoJSONSource | undefined;
     playersSource?.setData(nearbyPlayersToGeoJson(nearbyPlayers));
-    threeLayerRef.current?.setZones(zones, playerPosition);
+    const threeLayer = threeLayerRef.current;
+    if (threeLayer) {
+      if (typeof threeLayer.setData === "function") {
+        threeLayer.setData(zones, standaloneQuests, playerPosition, nearbyPlayers, ringMap);
+      } else {
+        threeLayer.setZones(zones, playerPosition);
+      }
+    }
   }, [
     nearbyPlayers,
     playerPosition.latitude,
@@ -1211,6 +1395,23 @@ export function QuestMap({
     zoneGeometries,
     zones
   ]);
+
+  useEffect(() => {
+    if (fallbackMode) {
+      return;
+    }
+
+    const map = mapRef.current;
+    if (!map) {
+      return;
+    }
+
+    if (!map.isStyleLoaded()) {
+      return;
+    }
+
+    syncExtensions(map);
+  }, [extensions, fallbackMode]);
 
   useEffect(() => {
     if (fallbackMode) {
@@ -1337,14 +1538,10 @@ export function QuestMap({
           >
             <svg
               viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
+              fill="currentColor"
               className="h-full w-full text-[color:var(--quest-text)]"
             >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              <path d="M12 8v8M8 12h8" strokeWidth="1.2" />
+              <path d="M21 3L3 10.53v.98l6.84 2.65L12.48 21h.98L21 3Z" />
             </svg>
           </span>
         </button>

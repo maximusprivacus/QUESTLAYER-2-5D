@@ -20,8 +20,8 @@ export function ScreenLayout({ title, onBack, children, headerRight, className =
           className="flex h-11 min-h-[44px] w-11 min-w-[44px] items-center justify-center rounded-2xl border border-[color:var(--quest-border)] text-[color:var(--quest-text)] transition hover:bg-white/5"
           aria-label="Back"
         >
-          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M19 12H5M12 19l-7-7 7-7" />
+          <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19.5 11H7.41l4.3-4.3a1 1 0 1 0-1.42-1.4l-6 6a1 1 0 0 0 0 1.4l6 6a1 1 0 1 0 1.42-1.4L7.41 13H19.5a1 1 0 1 0 0-2Z" />
           </svg>
         </button>
         <span className="text-sm font-medium text-[color:var(--quest-text)]">{title}</span>

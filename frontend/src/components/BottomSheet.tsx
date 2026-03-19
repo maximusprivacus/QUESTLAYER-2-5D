@@ -13,6 +13,8 @@ export function BottomSheet({
   isOpen,
   onClose,
   title,
+  onBack,
+  backLabel = "Back",
   children,
   className,
   maxHeight = "72vh",
@@ -22,11 +24,14 @@ export function BottomSheet({
   isOpen: boolean;
   onClose: () => void;
   title?: string;
+  onBack?: () => void;
+  backLabel?: string;
   className?: string;
   maxHeight?: string;
   fillAboveDock?: boolean;
 }>) {
   const [dragOffset, setDragOffset] = useState(0);
+  const [entered, setEntered] = useState(false);
   const startYRef = useRef(0);
   const dragOffsetRef = useRef(0);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -66,6 +71,9 @@ export function BottomSheet({
   useEffect(() => {
     if (!isOpen) return;
 
+    setEntered(false);
+    const frame = window.requestAnimationFrame(() => setEntered(true));
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         onClose();
@@ -76,6 +84,7 @@ export function BottomSheet({
     document.body.style.overflow = "hidden";
 
     return () => {
+      window.cancelAnimationFrame(frame);
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
     };
@@ -83,19 +92,21 @@ export function BottomSheet({
 
   if (!isOpen) return null;
 
+  const translateY = dragOffset + (entered ? 0 : 80);
+
   const sheetStyle = fillAboveDock
     ? {
-        transform: `translateY(${dragOffset}px)` as const,
-        height: FULL_SHEET_HEIGHT,
-        maxHeight: FULL_SHEET_HEIGHT
+        transform: `translateY(${translateY}px)` as const,
+        height: "100dvh",
+        maxHeight: "100dvh"
       }
     : {
-        transform: `translateY(${dragOffset}px)` as const,
+        transform: `translateY(${translateY}px)` as const,
         maxHeight: `min(${maxHeight}, 680px)`
       };
 
   return (
-    <div className="fixed inset-0 z-30 flex min-h-0 flex-col justify-end">
+    <div className="pointer-events-auto fixed inset-0 z-[70] flex min-h-0 flex-col justify-end px-4 pt-4">
       <div
         role="button"
         tabIndex={0}
@@ -107,25 +118,67 @@ export function BottomSheet({
 
       <div
         className={clsx(
-          "relative z-10 flex min-h-0 flex-col rounded-t-[24px] bg-[color:var(--quest-surface-strong)] shadow-2xl transition-transform duration-200",
+          "pointer-events-auto relative z-10 mx-auto flex min-h-0 w-full max-w-[800px] flex-col rounded-t-[28px] rounded-b-none bg-[color:var(--quest-surface-strong)] shadow-2xl transition-transform duration-150 ease-out",
           "border border-b-0 border-[color:var(--quest-border)]",
           className
         )}
         style={sheetStyle}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={() => setDragOffset(0)}
+        onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex shrink-0 cursor-grab touch-pan-y touch-pan-x select-none">
+        <div
+          className="flex shrink-0 cursor-grab touch-pan-y select-none"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={() => setDragOffset(0)}
+        >
           <div className="mx-auto mt-3 h-1.5 w-12 rounded-full bg-[color:var(--quest-muted)]/40" />
         </div>
 
-        {title ? (
+        {title || onBack ? (
           <div className="shrink-0 px-4 pb-3 pt-1">
-            <p className="quest-kicker">{title}</p>
+            <div className="flex items-center gap-2">
+              {onBack ? (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[color:var(--quest-panel-muted)] text-[color:var(--quest-muted)] transition hover:bg-white/10 hover:text-[color:var(--quest-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--quest-accent)]"
+                  aria-label={backLabel}
+                >
+                  <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M15.7 5.3a1 1 0 0 1 0 1.4L10.41 12l5.3 5.3a1 1 0 1 1-1.42 1.4l-6-6a1 1 0 0 1 0-1.4l6-6a1 1 0 0 1 1.41 0Z" />
+                  </svg>
+                </button>
+              ) : null}
+              <p className="quest-kicker min-w-0 flex-1 truncate">{title}</p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[color:var(--quest-panel-muted)] text-[color:var(--quest-muted)] transition hover:bg-white/10 hover:text-[color:var(--quest-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--quest-accent)]"
+                aria-label="Close"
+              >
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M17.3 5.3a1 1 0 0 1 1.4 1.4L13.41 12l5.3 5.3a1 1 0 0 1-1.42 1.4L12 13.41l-5.3 5.3a1 1 0 1 1-1.4-1.42L10.59 12l-5.3-5.3a1 1 0 0 1 1.42-1.4L12 10.59l5.3-5.3Z" />
+                </svg>
+              </button>
+            </div>
           </div>
-        ) : null}
+        ) : (
+          <div className="shrink-0 px-4 pb-3 pt-1">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[color:var(--quest-panel-muted)] text-[color:var(--quest-muted)] transition hover:bg-white/10 hover:text-[color:var(--quest-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--quest-accent)]"
+                aria-label="Close"
+              >
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M17.3 5.3a1 1 0 0 1 1.4 1.4L13.41 12l5.3 5.3a1 1 0 0 1-1.42 1.4L12 13.41l-5.3 5.3a1 1 0 1 1-1.4-1.42L10.59 12l-5.3-5.3a1 1 0 0 1 1.42-1.4L12 10.59l5.3-5.3Z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="quest-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden" ref={contentRef}>
           {children}

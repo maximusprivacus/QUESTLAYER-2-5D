@@ -95,7 +95,10 @@ Three demo traveler profiles are seeded so you can switch identities in Settings
 
 - The frontend uses MapLibre GL with light and dark raster basemaps centered on `49.7475, 13.3776`.
 - A custom map layer in [`frontend/src/map/ZoneThreeLayer.ts`](frontend/src/map/ZoneThreeLayer.ts) synchronizes a Three.js camera with the map camera.
-- Zones render as instanced floating beacon meshes plus instanced torus rings on the ground.
+- **Zone beacons** render as floating primitive meshes (box, cylinder, sphere, tetrahedron) with emoji glyph textures, plus a torus ring at ground level colored by zone status.
+- **Quest pins** render as small floating diamond (octahedron) meshes above quest locations, with purple tint for standard quests and gold for money quests.
+- Quest pins are deduplicated against zone centers — default quests at the zone hub share the zone beacon instead of spawning a separate 3D object.
+- Both marker types rotate continuously and are only rendered within a configurable radius of the player (see [`docs/3D-ZONE-QUEST-VISUAL.md`](docs/3D-ZONE-QUEST-VISUAL.md) for the full spec).
 - If WebGL is unavailable, the client falls back to a lightweight radar-style zone surface so onboarding, zone clicks, and quest flow remain playable instead of crashing.
 - Marker color reflects zone state:
   - `inside`: teal

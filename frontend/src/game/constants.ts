@@ -12,6 +12,11 @@ export const FOLLOW_ZOOM = 15;
 export const TOP_PITCH = 0;
 export const TOP_ZOOM = 12.5;
 
+export const THREELAYER_NEAR_RADIUS_M = 5500;
+export const THREELAYER_MAX_NEAR_ZONES = 48;
+export const THREELAYER_MAX_NEAR_QUEST_PINS = 32;
+export const THREELAYER_REBUILD_GRID = 0.004;
+
 export const PANEL_ROUTES = {
   map: "/",
   profile: "/profile",

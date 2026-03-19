@@ -3,8 +3,10 @@
 import { useRouter } from "next/router";
 import { useCallback, useEffect, useState } from "react";
 import { QuestDetailView } from "../../components/QuestDetailView";
+import { sanitizeSelectableLayerId } from "../../components/questLayerGuards";
 import { ScreenLayout } from "../../components/ScreenLayout";
 import type { QuestDetailsResponse, ZoneDetails } from "../../game/types";
+import { GHOST_FEATURE_FLAGS } from "../../layers/ghost/featureFlags";
 import { apiRequest } from "../../utils/api";
 
 function buildQuery(params: Record<string, string | undefined>) {
@@ -31,7 +33,12 @@ export default function QuestDetailPage() {
   const wallet =
     typeof window !== "undefined" ? window.localStorage.getItem("questlayer.wallet") ?? undefined : undefined;
   const layerId =
-    typeof window !== "undefined" ? window.localStorage.getItem("questlayer.layerId") ?? "core" : "core";
+    typeof window !== "undefined"
+      ? sanitizeSelectableLayerId(
+          window.localStorage.getItem("questlayer.layerId"),
+          GHOST_FEATURE_FLAGS.enableGhostLayer
+        )
+      : "core";
 
   useEffect(() => {
     if (!questId) return;
@@ -64,7 +71,12 @@ export default function QuestDetailPage() {
   useEffect(() => {
     if (!data?.zone?.zoneId) return;
     let cancelled = false;
-    apiRequest<ZoneDetails>(`/zones/${data.zone.zoneId}${buildQuery({ wallet_address: wallet ?? undefined })}`)
+    apiRequest<ZoneDetails>(
+      `/zones/${data.zone.zoneId}${buildQuery({
+        wallet_address: wallet ?? undefined,
+        layer_id: layerId
+      })}`
+    )
       .then((zd) => {
         if (!cancelled) setZoneDetails(zd);
       })
@@ -72,7 +84,7 @@ export default function QuestDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [data?.zone?.zoneId, wallet]);
+  }, [data?.zone?.zoneId, layerId, wallet]);
 
   const handleComplete = useCallback(async () => {
     if (!data?.quest || !wallet) return;

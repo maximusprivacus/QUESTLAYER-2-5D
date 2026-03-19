@@ -19,6 +19,7 @@ export interface Coordinates {
 
 export interface MapPlayerPresence {
   playerId: string;
+  walletAddress?: string | null;
   nickname: string;
   latitude: number;
   longitude: number;

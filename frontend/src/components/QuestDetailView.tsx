@@ -4,6 +4,8 @@ import clsx from "clsx";
 import { useState } from "react";
 import type { ConfirmationType } from "../game/types";
 import type { QuestSummary, ReviewRecord, ZoneSummary } from "../game/types";
+import { GhostQuestInlineSummary } from "../layers/ghost/components/GhostQuestInlineSummary";
+import type { GhostAvatarRenderState, GhostQuestCompatibility } from "../layers/ghost/models";
 import { StatChip } from "./StatChip";
 
 const confirmationStyleCopy: Record<ConfirmationType, string> = {
@@ -41,6 +43,9 @@ interface QuestDetailViewProps {
   onScanTokenChange?: (value: string) => void;
   photoReference?: string;
   onPhotoReferenceChange?: (value: string) => void;
+  ghostCompatibility?: GhostQuestCompatibility | null;
+  ghostAvatar?: GhostAvatarRenderState | null;
+  ghostRarityScore?: number;
   className?: string;
 }
 
@@ -58,6 +63,9 @@ export function QuestDetailView({
   onScanTokenChange,
   photoReference = "",
   onPhotoReferenceChange,
+  ghostCompatibility = null,
+  ghostAvatar = null,
+  ghostRarityScore,
   className
 }: QuestDetailViewProps) {
   const [activeTab, setActiveTab] = useState<QuestDetailTab>("about");
@@ -164,6 +172,13 @@ export function QuestDetailView({
                 accent="teal"
               />
             </div>
+            {ghostCompatibility ? (
+              <GhostQuestInlineSummary
+                compatibility={ghostCompatibility}
+                avatar={ghostAvatar}
+                rarityScore={ghostRarityScore}
+              />
+            ) : null}
             {quest.questCategory === "money" && (
               <p className="text-xs text-[color:var(--quest-muted)]">
                 Money tiers: {formatUsd(quest.rewardUsdTier0)} / {formatUsd(quest.rewardUsdTier10)} /{" "}
@@ -214,6 +229,11 @@ export function QuestDetailView({
             <p className="text-sm text-[color:var(--quest-muted)]">
               {confirmationStyleCopy[quest.requiredConfirmation]}
             </p>
+            {ghostCompatibility?.gateReason ? (
+              <div className="rounded-2xl border border-[color:var(--quest-border)]/60 bg-[color:var(--quest-panel-muted)] px-3 py-2.5 text-sm text-[color:var(--quest-text)]">
+                Ghost advisory: {ghostCompatibility.gateReason}
+              </div>
+            ) : null}
             {!zone.isLive && (
               <div className="rounded-2xl border border-rose-300/35 bg-rose-300/10 p-4 text-sm text-rose-200">
                 {zone.lifecycle === "scheduled"
