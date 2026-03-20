@@ -74,6 +74,7 @@ export interface AavegotchiContractsProvider {
 export interface AavegotchiSubgraphProvider {
   listSourceReferences(): Promise<AavegotchiSourceReference[]>;
   findIdentityByOwner(walletAddress: string): Promise<GhostIdentity | null>;
+  listWearablesByOwner(walletAddress: string, equippedWearableIds: number[]): Promise<GhostItem[]>;
 }
 
 export interface AavegotchiAssetProvider {

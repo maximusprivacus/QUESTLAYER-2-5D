@@ -48,6 +48,7 @@ export type ZoneKindSeed = "standard" | "event" | "staker_gate";
 export interface SeedZone {
   zone_id: string;
   layer_id: string;
+  place_id?: string | null;
   name: string;
   slug: string;
   latitude: number;
@@ -109,13 +110,55 @@ export interface SeedQuest {
   location_radius_meters?: number;
 }
 
+export interface SeedPlace {
+  place_id: string;
+  place_key: string;
+  slug: string;
+  name: string;
+  place_kind: "poi" | "landmark" | "venue" | "district_anchor" | "synthetic_anchor";
+  latitude: number;
+  longitude: number;
+  locality_label: string | null;
+  region_label: string | null;
+  description: string | null;
+  display_geometry_geojson: Record<string, unknown> | null;
+  followable_enabled: boolean;
+  followable_slug: string | null;
+  sync_origin: string | null;
+  external_refs_json: Record<string, unknown> | null;
+  cover_image_url: string | null;
+  activity_summary_json: Record<string, unknown> | null;
+  is_enabled: boolean;
+}
+
+export interface SeedEncounterTemplate {
+  template_id: string;
+  template_key: string;
+  layer_id: string | null;
+  source_binding_type: "zone_kind_loot_tier";
+  source_zone_kind: ZoneKindSeed;
+  source_loot_tier: LootTier;
+  encounter_kind: "monster" | "anomaly" | "guardian";
+  difficulty_label: "easy" | "medium" | "hard";
+  prompt_defaults: Record<string, unknown>;
+  reward_defaults: Record<string, unknown>;
+  cooldown_defaults: Record<string, unknown>;
+  spawn_ttl_sec: number;
+  engagement_radius_ratio: number;
+  engagement_radius_min_m: number;
+  engagement_radius_max_m: number;
+  is_enabled: boolean;
+}
+
 export interface SeedData {
   users: SeedUser[];
   layers: SeedLayer[];
+  places: SeedPlace[];
   zones: SeedZone[];
   zoneGeometries: SeedZoneGeometry[];
   gridCells: SeedGridCell[];
   quests: SeedQuest[];
+  encounterTemplates: SeedEncounterTemplate[];
 }
 
 const DISTRICTS = [
@@ -1020,6 +1063,121 @@ function buildZoneGeometries(zones: SeedZone[]): SeedZoneGeometry[] {
   }));
 }
 
+function buildEncounterTemplates(): SeedEncounterTemplate[] {
+  const zoneKinds: ZoneKindSeed[] = ["standard", "event", "staker_gate"];
+  const lootTiers: LootTier[] = ["low", "medium", "high"];
+
+  return zoneKinds.flatMap((zoneKind) =>
+    lootTiers.map((lootTier) => {
+      const encounterKind =
+        zoneKind === "event" ? "anomaly" : zoneKind === "staker_gate" ? "guardian" : "monster";
+      const difficultyLabel =
+        lootTier === "high" ? "hard" : lootTier === "medium" ? "medium" : "easy";
+      const templateKey = `zone-default:${zoneKind}:${lootTier}`;
+
+      return {
+        template_id: randomUUID(),
+        template_key: templateKey,
+        layer_id: null,
+        source_binding_type: "zone_kind_loot_tier" as const,
+        source_zone_kind: zoneKind,
+        source_loot_tier: lootTier,
+        encounter_kind: encounterKind,
+        difficulty_label: difficultyLabel,
+        prompt_defaults: {
+          promptKind: "riddle_question",
+          promptTextTemplate:
+            encounterKind === "guardian"
+              ? "At {zoneName}, name the guardian type to hold your ground."
+              : encounterKind === "anomaly"
+                ? "At {zoneName}, type the anomaly kind to stabilize it."
+                : "At {zoneName}, type the monster kind to dispel it.",
+          hintTextTemplate:
+            "Hint: this {difficultyLabel} encounter uses its kind name as the answer.",
+          answerFormat: "free_text",
+          expectedAnswer: encounterKind
+        },
+        reward_defaults: {
+          xpReward:
+            (difficultyLabel === "hard" ? 3 : difficultyLabel === "medium" ? 2 : 1) +
+            (encounterKind === "guardian" ? 1 : 0),
+          label: "Encounter XP reward"
+        },
+        cooldown_defaults: {
+          successSec: 180,
+          failSec: 60,
+          despawnSec: 90
+        },
+        spawn_ttl_sec: 300,
+        engagement_radius_ratio: 0.35,
+        engagement_radius_min_m: 18,
+        engagement_radius_max_m: 55,
+        is_enabled: true
+      };
+    })
+  );
+}
+
+function derivePlaceKindForZone(zone: SeedZone): SeedPlace["place_kind"] {
+  if (zone.zone_kind === "event") {
+    return "synthetic_anchor";
+  }
+  if (zone.zone_kind === "staker_gate") {
+    return "landmark";
+  }
+  return "poi";
+}
+
+function buildPlacesForZones(zones: SeedZone[]): { places: SeedPlace[]; zonesWithPlaces: SeedZone[] } {
+  const places: SeedPlace[] = [];
+  const zonesWithPlaces = zones.map((zone) => {
+    const placeId = randomUUID();
+    places.push({
+      place_id: placeId,
+      place_key: `seed-zone:${zone.layer_id}:${zone.slug}`,
+      slug: zone.slug,
+      name: zone.name,
+      place_kind: derivePlaceKindForZone(zone),
+      latitude: zone.latitude,
+      longitude: zone.longitude,
+      locality_label: zone.district ?? null,
+      region_label: zone.layer_id === "ghost" ? "Ghost Layer" : "Plzen",
+      description: null,
+      display_geometry_geojson: null,
+      followable_enabled: true,
+      followable_slug: zone.slug,
+      sync_origin: "questlayer_seed",
+      external_refs_json: {
+        sourceType: "zone_anchor",
+        zoneSlug: zone.slug,
+        layerId: zone.layer_id,
+        hasExternalFeed: false,
+        externalSurfaceHints: [],
+        curatorRefs: []
+      },
+      cover_image_url: null,
+      activity_summary_json: {
+        recentActivityAt: null,
+        postCount: 0,
+        collectionCount: 0,
+        topicSlugs: [],
+        latestMediaPreview: null
+      },
+      is_enabled: true
+    });
+
+    return {
+      ...zone,
+      place_id: placeId
+    };
+  });
+
+  return {
+    places,
+    zonesWithPlaces
+  };
+}
+
 export function buildSeedDataset(): SeedData {
   const coreZones = buildZonesForLayer({
     layerId: "core",
@@ -1040,9 +1198,10 @@ export function buildSeedDataset(): SeedData {
     centerRing: false
   });
 
-  const zones = [...coreZones, ...ghostZones];
-  const coreGridCells = buildGridCellsForLayer(coreZones, "core");
-  const ghostGridCells = buildGridCellsForLayer(ghostZones, "ghost");
+  const rawZones = [...coreZones, ...ghostZones];
+  const { places, zonesWithPlaces: zones } = buildPlacesForZones(rawZones);
+  const coreGridCells = buildGridCellsForLayer(zones.filter((zone) => zone.layer_id === "core"), "core");
+  const ghostGridCells = buildGridCellsForLayer(zones.filter((zone) => zone.layer_id === "ghost"), "ghost");
   const defaultQuests = buildQuestsForZones(zones);
   const pinQuests = buildStandalonePinQuests(zones);
   const quests = [...defaultQuests, ...pinQuests];
@@ -1051,10 +1210,12 @@ export function buildSeedDataset(): SeedData {
   return {
     users: DEMO_USERS,
     layers: BASE_LAYERS,
+    places,
     zones,
     zoneGeometries,
     gridCells: [...coreGridCells, ...ghostGridCells],
-    quests
+    quests,
+    encounterTemplates: buildEncounterTemplates()
   };
 }
 
@@ -1109,11 +1270,289 @@ export async function ensureBaseLayers(db: DatabaseLike) {
   }
 }
 
+function makeBackfilledPlaceForZone(zone: {
+  zone_id: string;
+  layer_id: string;
+  slug: string;
+  name: string;
+  zone_kind: ZoneKindSeed;
+  latitude: number;
+  longitude: number;
+  district: string | null;
+}): SeedPlace {
+  return {
+    place_id: randomUUID(),
+    place_key: `seed-zone:${zone.layer_id}:${zone.slug}`,
+    slug: zone.slug,
+    name: zone.name,
+    place_kind:
+      zone.zone_kind === "event" ? "synthetic_anchor" : zone.zone_kind === "staker_gate" ? "landmark" : "poi",
+    latitude: zone.latitude,
+    longitude: zone.longitude,
+    locality_label: zone.district,
+    region_label: zone.layer_id === "ghost" ? "Ghost Layer" : "Plzen",
+    description: null,
+    display_geometry_geojson: null,
+    followable_enabled: true,
+    followable_slug: zone.slug,
+    sync_origin: "zone_backfill",
+    external_refs_json: {
+      sourceType: "zone_anchor",
+      zoneSlug: zone.slug,
+      layerId: zone.layer_id,
+      hasExternalFeed: false,
+      externalSurfaceHints: [],
+      curatorRefs: []
+    },
+    cover_image_url: null,
+    activity_summary_json: {
+      recentActivityAt: null,
+      postCount: 0,
+      collectionCount: 0,
+      topicSlugs: [],
+      latestMediaPreview: null
+    },
+    is_enabled: true
+  };
+}
+
+export async function ensurePlaces(
+  db: DatabaseLike,
+  inputPlaces?: SeedPlace[]
+) {
+  const places = inputPlaces ?? [];
+  for (const place of places) {
+    await db.query(
+      `
+        INSERT INTO places (
+          place_id,
+          place_key,
+          slug,
+          name,
+          place_kind,
+          latitude,
+          longitude,
+          locality_label,
+          region_label,
+          description,
+          display_geometry_geojson,
+          followable_enabled,
+          followable_slug,
+          sync_origin,
+          external_refs_json,
+          cover_image_url,
+          activity_summary_json,
+          is_enabled
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb,
+          $12, $13, $14, $15::jsonb, $16, $17::jsonb, $18
+        )
+        ON CONFLICT (slug) DO UPDATE
+        SET place_key = EXCLUDED.place_key,
+            name = EXCLUDED.name,
+            place_kind = EXCLUDED.place_kind,
+            latitude = EXCLUDED.latitude,
+            longitude = EXCLUDED.longitude,
+            locality_label = EXCLUDED.locality_label,
+            region_label = EXCLUDED.region_label,
+            description = EXCLUDED.description,
+            display_geometry_geojson = EXCLUDED.display_geometry_geojson,
+            followable_enabled = EXCLUDED.followable_enabled,
+            followable_slug = EXCLUDED.followable_slug,
+            sync_origin = EXCLUDED.sync_origin,
+            external_refs_json = EXCLUDED.external_refs_json,
+            cover_image_url = EXCLUDED.cover_image_url,
+            activity_summary_json = EXCLUDED.activity_summary_json,
+            is_enabled = EXCLUDED.is_enabled,
+            updated_at = NOW()
+      `,
+      [
+        place.place_id,
+        place.place_key,
+        place.slug,
+        place.name,
+        place.place_kind,
+        place.latitude,
+        place.longitude,
+        place.locality_label,
+        place.region_label,
+        place.description,
+        JSON.stringify(place.display_geometry_geojson),
+        place.followable_enabled,
+        place.followable_slug,
+        place.sync_origin,
+        JSON.stringify(place.external_refs_json),
+        place.cover_image_url,
+        JSON.stringify(place.activity_summary_json),
+        place.is_enabled
+      ]
+    );
+  }
+
+  const missingPlaceRows = (await db.query(
+    `
+      SELECT zone_id, layer_id, slug, name, zone_kind, latitude, longitude, district
+      FROM zones
+      WHERE place_id IS NULL
+    `
+  )) as {
+    rows: Array<{
+      zone_id: string;
+      layer_id: string;
+      slug: string;
+      name: string;
+      zone_kind: ZoneKindSeed;
+      latitude: number;
+      longitude: number;
+      district: string | null;
+    }>;
+  };
+
+  for (const zone of missingPlaceRows.rows) {
+    const place = makeBackfilledPlaceForZone(zone);
+    const placeResult = (await db.query(
+      `
+        INSERT INTO places (
+          place_id,
+          place_key,
+          slug,
+          name,
+          place_kind,
+          latitude,
+          longitude,
+          locality_label,
+          region_label,
+          description,
+          display_geometry_geojson,
+          followable_enabled,
+          followable_slug,
+          sync_origin,
+          external_refs_json,
+          cover_image_url,
+          activity_summary_json,
+          is_enabled
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, NULL, $10, $11, $12, $13::jsonb, $14, $15::jsonb, TRUE)
+        ON CONFLICT (slug) DO UPDATE
+        SET place_key = EXCLUDED.place_key,
+            name = EXCLUDED.name,
+            place_kind = EXCLUDED.place_kind,
+            latitude = EXCLUDED.latitude,
+            longitude = EXCLUDED.longitude,
+            locality_label = EXCLUDED.locality_label,
+            region_label = EXCLUDED.region_label,
+            followable_enabled = EXCLUDED.followable_enabled,
+            followable_slug = EXCLUDED.followable_slug,
+            sync_origin = EXCLUDED.sync_origin,
+            external_refs_json = EXCLUDED.external_refs_json,
+            cover_image_url = EXCLUDED.cover_image_url,
+            activity_summary_json = EXCLUDED.activity_summary_json,
+            updated_at = NOW()
+        RETURNING place_id
+      `,
+      [
+        place.place_id,
+        place.place_key,
+        place.slug,
+        place.name,
+        place.place_kind,
+        place.latitude,
+        place.longitude,
+        place.locality_label,
+        place.region_label,
+        place.followable_enabled,
+        place.followable_slug,
+        place.sync_origin,
+        JSON.stringify(place.external_refs_json),
+        place.cover_image_url,
+        JSON.stringify(place.activity_summary_json)
+      ]
+    )) as { rows: Array<{ place_id: string }> };
+    const placeId = placeResult.rows[0]?.place_id;
+    if (!placeId) {
+      continue;
+    }
+    await db.query(`UPDATE zones SET place_id = $2 WHERE zone_id = $1`, [zone.zone_id, placeId]);
+  }
+}
+
+export async function ensureEncounterTemplates(
+  db: DatabaseLike,
+  templates = buildEncounterTemplates()
+) {
+  for (const template of templates) {
+    await db.query(
+      `
+        INSERT INTO encounter_templates (
+          template_id,
+          template_key,
+          layer_id,
+          source_binding_type,
+          source_zone_kind,
+          source_loot_tier,
+          encounter_kind,
+          difficulty_label,
+          prompt_defaults,
+          reward_defaults,
+          cooldown_defaults,
+          spawn_ttl_sec,
+          engagement_radius_ratio,
+          engagement_radius_min_m,
+          engagement_radius_max_m,
+          is_enabled
+        )
+        VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8,
+          $9::jsonb, $10::jsonb, $11::jsonb,
+          $12, $13, $14, $15, $16
+        )
+        ON CONFLICT (template_key) DO UPDATE
+        SET layer_id = EXCLUDED.layer_id,
+            source_binding_type = EXCLUDED.source_binding_type,
+            source_zone_kind = EXCLUDED.source_zone_kind,
+            source_loot_tier = EXCLUDED.source_loot_tier,
+            encounter_kind = EXCLUDED.encounter_kind,
+            difficulty_label = EXCLUDED.difficulty_label,
+            prompt_defaults = EXCLUDED.prompt_defaults,
+            reward_defaults = EXCLUDED.reward_defaults,
+            cooldown_defaults = EXCLUDED.cooldown_defaults,
+            spawn_ttl_sec = EXCLUDED.spawn_ttl_sec,
+            engagement_radius_ratio = EXCLUDED.engagement_radius_ratio,
+            engagement_radius_min_m = EXCLUDED.engagement_radius_min_m,
+            engagement_radius_max_m = EXCLUDED.engagement_radius_max_m,
+            is_enabled = EXCLUDED.is_enabled,
+            updated_at = NOW()
+      `,
+      [
+        template.template_id,
+        template.template_key,
+        template.layer_id,
+        template.source_binding_type,
+        template.source_zone_kind,
+        template.source_loot_tier,
+        template.encounter_kind,
+        template.difficulty_label,
+        JSON.stringify(template.prompt_defaults),
+        JSON.stringify(template.reward_defaults),
+        JSON.stringify(template.cooldown_defaults),
+        template.spawn_ttl_sec,
+        template.engagement_radius_ratio,
+        template.engagement_radius_min_m,
+        template.engagement_radius_max_m,
+        template.is_enabled
+      ]
+    );
+  }
+}
+
 export async function applySeedDataset(db: DatabaseLike, dataset: SeedData) {
   await db.query("BEGIN");
 
   try {
     await ensureBaseLayers(db);
+    await ensurePlaces(db, dataset.places);
+    await ensureEncounterTemplates(db, dataset.encounterTemplates);
 
     for (const user of dataset.users) {
       await db.query(
@@ -1173,6 +1612,7 @@ export async function applySeedDataset(db: DatabaseLike, dataset: SeedData) {
           INSERT INTO zones (
             zone_id,
             layer_id,
+            place_id,
             name,
             slug,
             latitude,
@@ -1192,12 +1632,13 @@ export async function applySeedDataset(db: DatabaseLike, dataset: SeedData) {
             event_tag,
             district
           )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, $16, $17, $18, $19, $20)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $17, $18, $19, $20, $21)
           ON CONFLICT (zone_id) DO NOTHING
         `,
         [
           zone.zone_id,
           zone.layer_id,
+          zone.place_id ?? null,
           zone.name,
           zone.slug,
           zone.latitude,

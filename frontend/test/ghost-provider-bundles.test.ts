@@ -43,15 +43,30 @@ test("provider resolver can fall back to a pure mock bundle", () => {
   assert.equal(bundle.capabilities.sourceBackedAssets, false);
 });
 
-test("provider resolver exposes an explicit live-ready fallback bundle", () => {
+test("provider resolver exposes live-ready bundle with subgraph when enabled", () => {
   const bundle = resolveGhostProviderBundle(
     buildFlags({
-      enableGhostLiveAavegotchiProviders: true
+      enableGhostLiveAavegotchiProviders: true,
+      enableGhostSubgraphReads: true
+    })
+  );
+
+  assert.equal(bundle.mode, "live-ready");
+  assert.equal(bundle.composition, "source-backed");
+  assert.equal(bundle.capabilities.liveDomainData, true);
+  assert.ok(bundle.notes.some((entry) => entry.includes("subgraph")));
+});
+
+test("provider resolver exposes live-ready fallback when subgraph is disabled", () => {
+  const bundle = resolveGhostProviderBundle(
+    buildFlags({
+      enableGhostLiveAavegotchiProviders: true,
+      enableGhostSubgraphReads: false
     })
   );
 
   assert.equal(bundle.mode, "live-ready");
   assert.equal(bundle.composition, "fallback-composed");
   assert.equal(bundle.capabilities.liveDomainData, false);
-  assert.ok(bundle.notes.some((entry) => entry.includes("falls back")));
+  assert.ok(bundle.notes.some((entry) => entry.includes("Subgraph") || entry.includes("enableGhostSubgraphReads")));
 });

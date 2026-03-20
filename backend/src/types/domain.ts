@@ -1,3 +1,5 @@
+import type { ClaimSummaryDTO, GatingReason } from "../../../shared/dto/index.js";
+
 export type ConfirmationType = "AUTO" | "QUESTION" | "SCAN_QR" | "PHOTO";
 export type LootTier = "low" | "medium" | "high";
 
@@ -33,6 +35,7 @@ export interface QuestSummary {
   questId: string;
   layerId: string;
   zoneId: string;
+  placeId?: string | null;
   creatorWalletAddress: string | null;
   title: string;
   description: string;
@@ -56,11 +59,27 @@ export interface QuestSummary {
   createdAt: string;
   completedByUser?: boolean;
   creatorNickname?: string | null;
+  runtime?: QuestRuntimeReadModel;
+}
+
+export interface QuestRuntimeReadModel {
+  availabilityState: "eligible" | "gated" | "completed";
+  progressState: "not_started" | "completed" | "cooldown_active";
+  gatingReasons: GatingReason[];
+  unlockHint: string | null;
+  isRepeatable: boolean;
+  cooldownUntilAt: string | null;
+  nextEligibleAt: string | null;
+  lastCompletedAt: string | null;
+  claimSummaryHint: ClaimSummaryDTO | null;
+  autoCompletableNow: boolean;
+  distanceMeters: number | null;
 }
 
 export interface ZoneSummary {
   zoneId: string;
   layerId: string;
+  placeId?: string | null;
   name: string;
   slug: string;
   latitude: number;
@@ -89,6 +108,28 @@ export interface ZoneSummary {
   quests: QuestSummary[];
   /** Sum of XP from quest pins that fall inside this zone boundary */
   pinXpTotal?: number;
+}
+
+export interface PlaceSummary {
+  placeId: string;
+  placeKey: string;
+  slug: string;
+  name: string;
+  placeKind: "poi" | "landmark" | "venue" | "district_anchor" | "synthetic_anchor";
+  latitude: number;
+  longitude: number;
+  localityLabel: string | null;
+  regionLabel: string | null;
+  description: string | null;
+  displayGeometryGeoJson: Record<string, unknown> | null;
+  followableEnabled: boolean;
+  followableSlug: string | null;
+  syncOrigin: string | null;
+  externalRefsJson: Record<string, unknown> | null;
+  coverImageUrl: string | null;
+  activitySummaryJson: Record<string, unknown> | null;
+  isEnabled: boolean;
+  createdAt: string;
 }
 
 export interface ReviewRecord {

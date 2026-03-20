@@ -4,7 +4,7 @@ import { newDb } from "pg-mem";
 import type { DatabaseAdapter } from "../types/domain.js";
 
 const DEFAULT_DATABASE_URL =
-  process.env.DATABASE_URL ?? "postgres://questlayer:questlayer@localhost:5432/questlayer";
+  process.env.DATABASE_URL ?? "postgres://questlayer:questlayer@localhost:5433/questlayer";
 
 export async function createDatabaseAdapter(
   connectionString = DEFAULT_DATABASE_URL

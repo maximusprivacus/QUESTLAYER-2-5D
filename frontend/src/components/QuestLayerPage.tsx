@@ -33,6 +33,7 @@ import type {
 } from "../game/types";
 import { useSimulationController } from "../hooks/useSimulationController";
 import { useMockNearbyPlayers } from "../hooks/useMockNearbyPlayers";
+import { useV2RuntimeBridge } from "../runtime/useV2RuntimeBridge";
 import { GhostLayerHub } from "../layers/ghost/GhostLayerHub";
 import { GhostPoiSheet } from "../layers/ghost/components/GhostPoiSheet";
 import { GhostProfileSummaryCard } from "../layers/ghost/components/GhostProfileSummaryCard";
@@ -383,6 +384,7 @@ export function QuestLayerPage({
   const [questSort, setQuestSort] = useState<"distance" | "xp" | "newest" | "title">("distance");
   const [exploreSortFlyout, setExploreSortFlyout] = useState<"zone" | "quest" | null>(null);
   const [resetViewTrigger, setResetViewTrigger] = useState(0);
+  const [showRuntimeDebug, setShowRuntimeDebug] = useState(false);
   const [, startUiTransition] = useTransition();
   const router = useRouter();
 
@@ -394,10 +396,44 @@ export function QuestLayerPage({
     at: Date.now()
   });
 
+  const v2Runtime = useV2RuntimeBridge({
+    layerId: activeLayerId,
+    playerPosition: simulation.playerPosition,
+    walletAddress: walletAddress || undefined,
+    enabled: sessionReady,
+  });
+  const lastRuntimeNoticeRef = useRef<string | null>(null);
+
   useEffect(() => {
     setActivePanel(defaultPanel);
     setPanelOpen(defaultPanel !== "map");
   }, [defaultPanel]);
+
+  useEffect(() => {
+    const evalId = v2Runtime.lastEvaluation?.meta.evalId ?? null;
+    const message =
+      v2Runtime.lastEvaluation?.uiHints.toastMessage ??
+      v2Runtime.lastEvaluation?.events.events[0]?.message ??
+      null;
+    if (!evalId || !message || lastRuntimeNoticeRef.current === evalId) {
+      return;
+    }
+    lastRuntimeNoticeRef.current = evalId;
+    setNotice({
+      tone: "info",
+      message
+    });
+  }, [v2Runtime.lastEvaluation]);
+
+  useEffect(() => {
+    if (!v2Runtime.error) {
+      return;
+    }
+    setNotice({
+      tone: "error",
+      message: v2Runtime.error
+    });
+  }, [v2Runtime.error]);
 
   useEffect(() => {
     if (!router.isReady) return;
@@ -989,17 +1025,20 @@ export function QuestLayerPage({
       ? ghostState.getRitualInteraction(selectedGhostPoi.ritualNodeId)
       : null;
   const mapExtensions = useMemo(
-    () =>
-      buildQuestMapExtensions({
+    () => [
+      ...buildQuestMapExtensions({
         ghostLayerActive: ghostState.isGhostLayerActive,
         ghostMapOverlaysEnabled: GHOST_FEATURE_FLAGS.enableGhostMapOverlays,
         overlay: ghostState.overlay,
         onSelectPoi: ghostState.setSelectedPoiId
       }),
+      v2Runtime.cellOverlay,
+    ],
     [
       ghostState.isGhostLayerActive,
       ghostState.overlay,
-      ghostState.setSelectedPoiId
+      ghostState.setSelectedPoiId,
+      v2Runtime.cellOverlay
     ]
   );
 
@@ -1636,17 +1675,41 @@ export function QuestLayerPage({
     }
   }
 
-  function handleGhostRitualCheckIn() {
+  async function handleGhostRitualCheckIn() {
     if (!selectedGhostPoi?.ritualNodeId) {
       return;
     }
 
     const ok = ghostState.performRitualCheckIn(selectedGhostPoi.ritualNodeId);
+    if (!ok) {
+      setNotice({
+        tone: "info",
+        message: selectedGhostPoiInteraction?.message ?? "Move closer or wait for ritual cooldown."
+      });
+      return;
+    }
+
+    const effectiveWallet = walletAddress || ghostState.identity.data?.walletAddress;
+    if (effectiveWallet) {
+      try {
+        await apiRequest<{ ok: boolean }>("/ghost/ritual-check-in", {
+          method: "POST",
+          body: JSON.stringify({
+            wallet_address: effectiveWallet,
+            node_id: selectedGhostPoi.ritualNodeId
+          })
+        });
+      } catch (err) {
+        setNotice({
+          tone: "info",
+          message: `Check-in saved locally. Backend sync failed: ${err instanceof Error ? err.message : "unknown"}`
+        });
+      }
+    }
+
     setNotice({
-      tone: ok ? "success" : "info",
-      message: ok
-        ? `Checked in at ${selectedGhostPoi.label}. Bond and seasonal progress updated.`
-        : selectedGhostPoiInteraction?.message ?? "Move closer or wait for ritual cooldown."
+      tone: "success",
+      message: `Checked in at ${selectedGhostPoi.label}. Bond and seasonal progress updated.`
     });
   }
 
@@ -3928,6 +3991,66 @@ export function QuestLayerPage({
         onResetView={() => setResetViewTrigger((t) => t + 1)}
         resetViewTrigger={resetViewTrigger}
       />
+
+      <div className="pointer-events-none fixed left-4 top-4 z-[55] flex flex-col items-start gap-2">
+        <button
+          type="button"
+          onClick={() => setShowRuntimeDebug((current) => !current)}
+          className="pointer-events-auto rounded-full border border-[color:var(--quest-border)] bg-[color:var(--quest-surface-strong)]/92 px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-[color:var(--quest-text)] shadow-lg backdrop-blur-md transition hover:bg-[color:var(--quest-panel-muted)]"
+        >
+          Runtime
+        </button>
+        {showRuntimeDebug ? (
+          <div className="pointer-events-auto w-[min(24rem,calc(100vw-2rem))] rounded-3xl border border-[color:var(--quest-border)] bg-[color:var(--quest-surface-strong)]/95 p-4 text-xs text-[color:var(--quest-text)] shadow-2xl backdrop-blur-xl">
+            <p className="quest-kicker">Runtime Debug</p>
+            <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2">
+              <span className="text-[color:var(--quest-muted)]">Layer</span>
+              <span>{activeLayerId}</span>
+              <span className="text-[color:var(--quest-muted)]">Candidate cell</span>
+              <span>{v2Runtime.candidateCellCode ?? "n/a"}</span>
+              <span className="text-[color:var(--quest-muted)]">Authoritative cell</span>
+              <span>{v2Runtime.authoritativeCellCode ?? "n/a"}</span>
+              <span className="text-[color:var(--quest-muted)]">Transitioning</span>
+              <span>{v2Runtime.isTransitioning ? "yes" : "no"}</span>
+              <span className="text-[color:var(--quest-muted)]">Bootstrapping</span>
+              <span>{v2Runtime.isBootstrapping ? "yes" : "no"}</span>
+              <span className="text-[color:var(--quest-muted)]">Evaluating</span>
+              <span>{v2Runtime.isEvaluating ? "yes" : "no"}</span>
+              <span className="text-[color:var(--quest-muted)]">Eval id</span>
+              <span className="truncate">{v2Runtime.lastEvaluation?.meta.evalId ?? "n/a"}</span>
+              <span className="text-[color:var(--quest-muted)]">Transition key</span>
+              <span className="truncate">
+                {v2Runtime.lastEvaluation?.position.transitionKey ?? "n/a"}
+              </span>
+              <span className="text-[color:var(--quest-muted)]">Replay</span>
+              <span>
+                {v2Runtime.lastEvaluation?.position.idempotentReplay ? "yes" : "no"}
+              </span>
+              <span className="text-[color:var(--quest-muted)]">Events</span>
+              <span>{v2Runtime.lastEvaluation?.events.events.length ?? 0}</span>
+              <span className="text-[color:var(--quest-muted)]">Zone patches</span>
+              <span>{v2Runtime.lastEvaluation?.deltas.zoneProgressPatches.length ?? 0}</span>
+              <span className="text-[color:var(--quest-muted)]">Quest patches</span>
+              <span>{v2Runtime.lastEvaluation?.deltas.questProgressPatches.length ?? 0}</span>
+            </div>
+            {v2Runtime.lastEvaluation?.events.events.length ? (
+              <div className="mt-3 rounded-2xl border border-[color:var(--quest-border)]/70 bg-[color:var(--quest-panel-muted)]/60 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[color:var(--quest-muted)]">
+                  Last events
+                </p>
+                <div className="mt-2 space-y-1">
+                  {v2Runtime.lastEvaluation.events.events.slice(0, 4).map((event) => (
+                    <p key={event.eventId} className="truncate">
+                      <span className="mr-2 text-[color:var(--quest-muted)]">{event.kind}</span>
+                      {event.message ?? event.ref?.entityId ?? "event"}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
 
       <div
         className={clsx(

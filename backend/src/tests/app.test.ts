@@ -1,7 +1,5 @@
-import { newDb } from "pg-mem";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { initializeDatabase } from "../db/init.js";
 import { DEFAULT_WALLET_ADDRESS, getProfile, upsertProfile } from "../services/profileService.js";
 import { completeQuest, createQuest } from "../services/questService.js";
 import { getMessageThread, sendMessage } from "../services/messageService.js";
@@ -15,18 +13,9 @@ import {
   withdrawYield
 } from "../services/stakingService.js";
 import type { DatabaseAdapter } from "../types/domain.js";
+import { createTestDatabase } from "./testDb.js";
 
 const SECOND_WALLET = "0x7a1e2c3b4d5f60718293a4b5c6d7e8f901234002";
-
-async function createTestDatabase() {
-  const database = newDb({
-    autoCreateForeignKeyIndices: true
-  });
-  const adapter = database.adapters.createPg();
-  const pool = new adapter.Pool() as unknown as DatabaseAdapter;
-  await initializeDatabase(pool);
-  return pool;
-}
 
 describe("QuestLayer backend services", () => {
   let db: DatabaseAdapter;

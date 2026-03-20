@@ -1,6 +1,10 @@
 import type { GhostFeatureFlags } from "./featureFlags";
 import { createFallbackGhostQuestMetadataRepository } from "./metadataRepository";
 import {
+  createLiveAavegotchiSubgraphProvider,
+  GHOST_TEST_WALLET
+} from "./liveSubgraphProvider";
+import {
   buildMockAssetDescriptors,
   buildMockAvatarRenderState,
   buildMockBondState,
@@ -56,6 +60,15 @@ function hasWallet(context: GhostProviderContext) {
   return Boolean(context.walletAddress);
 }
 
+function getEffectiveWallet(
+  context: GhostProviderContext,
+  useTestWalletWhenEmpty: boolean
+): string | null {
+  if (context.walletAddress) return context.walletAddress;
+  if (useTestWalletWhenEmpty) return GHOST_TEST_WALLET;
+  return null;
+}
+
 function buildEmptyAvatarState(mode: GhostSourceMode, sourceLabel: string): GhostAvatarRenderState {
   return {
     renderer: "mock-card",
@@ -68,12 +81,15 @@ function buildEmptyAvatarState(mode: GhostSourceMode, sourceLabel: string): Ghos
   };
 }
 
-function buildIdentity(context: GhostProviderContext): GhostIdentity | null {
+function buildIdentity(
+  context: GhostProviderContext,
+  _flags: GhostFeatureFlags
+): GhostIdentity | null {
   if (!hasWallet(context)) {
     return null;
   }
 
-  return buildMockGhostIdentity(context.walletAddress, context.nickname);
+  return buildMockGhostIdentity(context.walletAddress!, context.nickname);
 }
 
 function createMockAvatarRenderer(): GhostAvatarRendererAdapter {
@@ -115,9 +131,16 @@ function createSourceBackedAvatarRenderer(
 
 function createDomainProviders(
   flags: GhostFeatureFlags,
-  options: { mode: GhostSourceMode; sourceBackedAssets: boolean }
+  options: {
+    mode: GhostSourceMode;
+    sourceBackedAssets: boolean;
+    useLiveSubgraph?: boolean;
+  }
 ): GhostLayerProviders {
   const contractsProvider = createAavegotchiContractsProvider();
+  const useLiveSubgraph = options.useLiveSubgraph ?? false;
+  const subgraphProvider = useLiveSubgraph ? createLiveAavegotchiSubgraphProvider() : null;
+
   const progressionProvider = {
     async getBondState(context: GhostProviderContext) {
       return hasWallet(context) ? buildMockBondState() : null;
@@ -145,28 +168,62 @@ function createDomainProviders(
   return {
     identity: {
       async getIdentity(context) {
-        return buildIdentity(context);
+        const wallet = getEffectiveWallet(context, useLiveSubgraph);
+        if (!wallet) return null;
+
+        if (subgraphProvider) {
+          const identity = await subgraphProvider.findIdentityByOwner(wallet);
+          if (identity) {
+            return { ...identity, displayName: context.nickname ?? identity.displayName };
+          }
+        }
+
+        return buildIdentity(context, flags);
       }
     },
     inventory: {
       async getLoadout(context) {
+        const wallet = getEffectiveWallet(context, useLiveSubgraph);
+        if (!wallet) return null;
+
+        if (subgraphProvider) {
+          const identity = await subgraphProvider.findIdentityByOwner(wallet);
+          if (identity?.loadout) return identity.loadout;
+        }
+
         return hasWallet(context) ? buildMockLoadout() : null;
       },
       async listItems(context) {
-        if (!hasWallet(context)) {
-          return [];
+        const wallet = getEffectiveWallet(context, useLiveSubgraph);
+        if (!wallet) return [];
+
+        if (subgraphProvider) {
+          const identity = await subgraphProvider.findIdentityByOwner(wallet);
+          const equippedIds = identity?.loadout?.equippedItemIds?.map(Number).filter((n) => n > 0) ?? [];
+          const items = await subgraphProvider.listWearablesByOwner(wallet, equippedIds);
+          if (items.length > 0 && options.sourceBackedAssets) {
+            return hydrateAavegotchiWearableAssets(items, contractsProvider, flags);
+          }
+          if (items.length > 0) return items;
         }
+
+        if (!hasWallet(context)) return [];
 
         const items = buildMockItems();
-        if (!options.sourceBackedAssets) {
-          return items;
-        }
-
+        if (!options.sourceBackedAssets) return items;
         return hydrateAavegotchiWearableAssets(items, contractsProvider, flags);
       }
     },
     traits: {
       async getTraitSet(context) {
+        const wallet = getEffectiveWallet(context, useLiveSubgraph);
+        if (!wallet) return null;
+
+        if (subgraphProvider) {
+          const identity = await subgraphProvider.findIdentityByOwner(wallet);
+          if (identity?.traits) return identity.traits;
+        }
+
         return hasWallet(context) ? buildMockTraitSet() : null;
       }
     },
@@ -186,12 +243,15 @@ function createDomainProviders(
       ? createSourceBackedAvatarRenderer(flags)
       : createMockAvatarRenderer(),
     contracts: contractsProvider,
-    subgraph: {
+    subgraph: subgraphProvider ?? {
       async listSourceReferences() {
         return MOCK_AAVEGOTCHI_SOURCE_REFERENCES;
       },
       async findIdentityByOwner(walletAddress: string) {
         return buildMockGhostIdentity(walletAddress, null);
+      },
+      async listWearablesByOwner() {
+        return [];
       }
     },
     assets: {
@@ -231,7 +291,8 @@ export function createSourceBackedGhostProviderBundle(
     composition: "fallback-composed",
     providers: createDomainProviders(flags, {
       mode: "source-backed",
-      sourceBackedAssets: true
+      sourceBackedAssets: true,
+      useLiveSubgraph: flags.enableGhostSubgraphReads
     }),
     notes: [
       "Identity, progression, and metadata still come from scaffolded mock providers.",
@@ -249,20 +310,30 @@ export function createSourceBackedGhostProviderBundle(
 export function createLiveGhostProviderBundle(
   flags: GhostFeatureFlags
 ): GhostProviderBundle {
-  const sourceBackedFallback = createSourceBackedGhostProviderBundle(flags);
+  const useSubgraph = flags.enableGhostSubgraphReads;
+  const providers = createDomainProviders(flags, {
+    mode: "live-ready",
+    sourceBackedAssets: true,
+    useLiveSubgraph: useSubgraph
+  });
 
   return {
     mode: "live-ready",
-    label: "Live-ready provider bundle",
-    composition: "fallback-composed",
-    providers: sourceBackedFallback.providers,
-    notes: [
-      "Live provider slots are reserved, but live domain providers are not wired yet.",
-      "Until backend/subgraph providers land, this bundle falls back to the source-backed scaffold."
-    ],
+    label: useSubgraph ? "Live Aavegotchi (subgraph + contracts)" : "Live-ready provider bundle",
+    composition: useSubgraph ? "source-backed" : "fallback-composed",
+    providers,
+    notes: useSubgraph
+      ? [
+          "Identity and wearables from Aavegotchi Core Base subgraph.",
+          "Avatar SVGs from Base Diamond contract. Test wallet used when no wallet connected."
+        ]
+      : [
+          "Live provider slots are reserved, but live domain providers are not wired yet.",
+          "Enable enableGhostSubgraphReads for live gotchi and wearable data."
+        ],
     capabilities: {
       sourceBackedAssets: true,
-      liveDomainData: false,
+      liveDomainData: useSubgraph,
       authoritativeQuestMetadata: false
     }
   };

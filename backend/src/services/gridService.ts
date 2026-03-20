@@ -139,3 +139,37 @@ export async function getFocusGridCell(
 
   return nearest[0] ?? null;
 }
+
+export async function getGridCellByCode(
+  db: DatabaseAdapter,
+  input: {
+    layerId: string;
+    cellCode: string;
+  }
+): Promise<GridCellRecord | null> {
+  const result = await db.query(
+    `
+      SELECT
+        grid_cell_id,
+        layer_id,
+        grid_x,
+        grid_y,
+        center_latitude,
+        center_longitude,
+        size_meters,
+        cell_code,
+        generated_name
+      FROM grid_cells
+      WHERE layer_id = $1
+        AND cell_code = $2
+      LIMIT 1
+    `,
+    [input.layerId, input.cellCode]
+  );
+
+  if (!result.rows[0]) {
+    return null;
+  }
+
+  return mapGridCell(result.rows[0] as Record<string, unknown>);
+}

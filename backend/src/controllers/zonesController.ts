@@ -14,7 +14,9 @@ const listQuerySchema = z.object({
 
 const questQuerySchema = z.object({
   wallet_address: z.string().optional(),
-  layer_id: z.string().optional()
+  layer_id: z.string().optional(),
+  latitude: z.coerce.number().optional(),
+  longitude: z.coerce.number().optional()
 });
 
 export function createZonesRouter(db: DatabaseAdapter) {
@@ -92,11 +94,25 @@ export function createZonesRouter(db: DatabaseAdapter) {
   router.get("/quest/:questId", async (req, res, next) => {
     try {
       const query = questQuerySchema.parse(req.query);
+      const playerPosition =
+        query.latitude !== undefined && query.longitude !== undefined
+          ? {
+              latitude: query.latitude,
+              longitude: query.longitude
+            }
+          : undefined;
+      if (
+        (query.latitude !== undefined && query.longitude === undefined) ||
+        (query.latitude === undefined && query.longitude !== undefined)
+      ) {
+        throw new ApiError(400, "Both latitude and longitude must be provided together.");
+      }
       const quest = await getQuestById(
         db,
         req.params.questId,
         query.wallet_address,
-        query.layer_id
+        query.layer_id,
+        playerPosition
       );
 
       if (!quest) {

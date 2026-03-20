@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 import {
   applySeedDataset,
   buildSeedDataset,
-  ensureBaseLayers
+  ensureEncounterTemplates,
+  ensureBaseLayers,
+  ensurePlaces
 } from "../../../database/seed.ts";
 import type { DatabaseAdapter } from "../types/domain.js";
 
@@ -15,6 +17,8 @@ export async function initializeDatabase(db: DatabaseAdapter) {
   const schemaSql = await readFile(schemaPath, "utf8");
   await db.query(schemaSql);
   await ensureBaseLayers(db);
+  await ensurePlaces(db);
+  await ensureEncounterTemplates(db);
 
   const result = await db.query<{ count: string }>("SELECT COUNT(*)::text AS count FROM zones");
   const zoneCount = Number(result.rows[0]?.count ?? 0);

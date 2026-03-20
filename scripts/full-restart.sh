@@ -35,7 +35,7 @@ for i in $(seq 1 60); do
   sleep 1
 done
 
-export DATABASE_URL="${DATABASE_URL:-postgres://questlayer:questlayer@localhost:5432/questlayer}"
+export DATABASE_URL="${DATABASE_URL:-postgres://questlayer:questlayer@localhost:5433/questlayer}"
 echo "==> Načtení schématu a seedu ($DATABASE_URL)"
 npm run db:seed
 

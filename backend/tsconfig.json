@@ -9,6 +9,7 @@
   },
   "include": [
     "src/**/*.ts",
-    "../database/seed.ts"
+    "../database/seed.ts",
+    "../shared/**/*.ts"
   ]
 }

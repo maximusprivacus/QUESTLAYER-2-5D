@@ -8,6 +8,8 @@
   ],
   "scripts": {
     "dev": "concurrently -n backend,frontend -c cyan,magenta \"npm --prefix backend run dev\" \"npm --prefix frontend run dev\"",
+    "db:up": "docker compose up -d",
+    "dev:db": "concurrently -n backend,frontend -c cyan,magenta \"DATABASE_URL=postgres://questlayer:questlayer@localhost:${QUESTLAYER_POSTGRES_PORT:-5433}/questlayer npm --prefix backend run dev\" \"QUESTLAYER_SERVER_API_BASE_URL=http://127.0.0.1:3013 npm --prefix frontend run dev\"",
     "demo": "concurrently -n backend,frontend -c cyan,magenta \"QUESTLAYER_USE_IN_MEMORY_DB=true npm --prefix backend run start\" \"QUESTLAYER_SERVER_API_BASE_URL=http://127.0.0.1:3013 npm --prefix frontend run dev\"",
     "uat": "npm run build && concurrently -n backend,frontend -c cyan,magenta \"QUESTLAYER_USE_IN_MEMORY_DB=true npm --prefix backend run start\" \"QUESTLAYER_SERVER_API_BASE_URL=http://127.0.0.1:3013 npm --prefix frontend run start -- -p 3012\"",
     "build": "npm --prefix backend run build && npm --prefix frontend run build",

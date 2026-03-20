@@ -7,8 +7,9 @@ services:
       POSTGRES_DB: questlayer
       POSTGRES_USER: questlayer
       POSTGRES_PASSWORD: questlayer
+    # Override with QUESTLAYER_POSTGRES_PORT if 5433 is busy on your machine
     ports:
-      - "5432:5432"
+      - "${QUESTLAYER_POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:

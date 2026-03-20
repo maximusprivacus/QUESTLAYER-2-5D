@@ -22,9 +22,59 @@ CREATE TABLE IF NOT EXISTS layers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS places (
+  place_id UUID PRIMARY KEY,
+  place_key TEXT NOT NULL UNIQUE,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  place_kind TEXT NOT NULL
+    CHECK (place_kind IN ('poi', 'landmark', 'venue', 'district_anchor', 'synthetic_anchor')),
+  latitude DOUBLE PRECISION NOT NULL,
+  longitude DOUBLE PRECISION NOT NULL,
+  locality_label TEXT,
+  region_label TEXT,
+  description TEXT,
+  display_geometry_geojson JSONB,
+  followable_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  followable_slug TEXT,
+  sync_origin TEXT,
+  external_refs_json JSONB,
+  cover_image_url TEXT,
+  activity_summary_json JSONB,
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE places ADD COLUMN IF NOT EXISTS followable_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE places ADD COLUMN IF NOT EXISTS followable_slug TEXT;
+ALTER TABLE places ADD COLUMN IF NOT EXISTS sync_origin TEXT;
+ALTER TABLE places ADD COLUMN IF NOT EXISTS external_refs_json JSONB;
+ALTER TABLE places ADD COLUMN IF NOT EXISTS cover_image_url TEXT;
+ALTER TABLE places ADD COLUMN IF NOT EXISTS activity_summary_json JSONB;
+
+CREATE TABLE IF NOT EXISTS external_place_overlay_snapshots (
+  snapshot_id UUID PRIMARY KEY,
+  place_id UUID REFERENCES places(place_id) ON DELETE CASCADE,
+  place_key TEXT,
+  followable_enabled BOOLEAN,
+  followable_slug TEXT,
+  follower_count INTEGER,
+  recent_activity_at TIMESTAMPTZ,
+  post_count INTEGER,
+  collection_count INTEGER,
+  latest_media_preview_json JSONB,
+  curator_refs_json JSONB,
+  has_external_feed BOOLEAN,
+  external_surface_hints JSONB,
+  source TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS zones (
   zone_id UUID PRIMARY KEY,
   layer_id TEXT NOT NULL DEFAULT 'core' REFERENCES layers(layer_id) ON DELETE CASCADE,
+  place_id UUID REFERENCES places(place_id) ON DELETE SET NULL,
   name TEXT NOT NULL,
   slug TEXT NOT NULL UNIQUE,
   latitude DOUBLE PRECISION NOT NULL,
@@ -50,6 +100,7 @@ ALTER TABLE zones ADD COLUMN IF NOT EXISTS layer_id TEXT;
 ALTER TABLE zones ALTER COLUMN layer_id SET DEFAULT 'core';
 UPDATE zones SET layer_id = 'core' WHERE layer_id IS NULL;
 ALTER TABLE zones ALTER COLUMN layer_id SET NOT NULL;
+ALTER TABLE zones ADD COLUMN IF NOT EXISTS place_id UUID REFERENCES places(place_id) ON DELETE SET NULL;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS loot_score INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS loot_tier TEXT NOT NULL DEFAULT 'low';
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS shape_seed INTEGER NOT NULL DEFAULT 0;
@@ -184,8 +235,149 @@ CREATE TABLE IF NOT EXISTS reward_events (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS quest_runtime_completions (
+  runtime_completion_id UUID PRIMARY KEY,
+  quest_id UUID NOT NULL REFERENCES quests(quest_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  completion_source TEXT NOT NULL CHECK (completion_source IN ('manual', 'evaluate_auto')),
+  completion_dedup_key TEXT,
+  proof_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  legacy_quest_completion_id UUID REFERENCES quest_completions(quest_completion_id) ON DELETE SET NULL,
+  xp_granted INTEGER NOT NULL DEFAULT 0,
+  reputation_delta INTEGER NOT NULL DEFAULT 0,
+  money_reward_usd NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  creator_reward_granted BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE (quest_id, wallet_address, completion_dedup_key)
+);
+
+CREATE TABLE IF NOT EXISTS quest_reward_claims (
+  claim_id UUID PRIMARY KEY,
+  runtime_completion_id UUID NOT NULL UNIQUE REFERENCES quest_runtime_completions(runtime_completion_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  quest_id UUID NOT NULL REFERENCES quests(quest_id) ON DELETE CASCADE,
+  claim_kind TEXT NOT NULL CHECK (claim_kind IN ('reward_bundle')),
+  status TEXT NOT NULL CHECK (status IN ('reserved', 'granted', 'voided')),
+  reward_preview JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  granted_at TIMESTAMPTZ,
+  voided_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS quest_cooldowns (
+  cooldown_id UUID PRIMARY KEY,
+  quest_id UUID NOT NULL REFERENCES quests(quest_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  runtime_completion_id UUID UNIQUE REFERENCES quest_runtime_completions(runtime_completion_id) ON DELETE CASCADE,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  cooldown_until_at TIMESTAMPTZ NOT NULL,
+  reason_code TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'cleared'))
+);
+
+CREATE TABLE IF NOT EXISTS encounter_templates (
+  template_id UUID PRIMARY KEY,
+  template_key TEXT NOT NULL UNIQUE,
+  layer_id TEXT REFERENCES layers(layer_id) ON DELETE CASCADE,
+  source_binding_type TEXT NOT NULL DEFAULT 'zone_kind_loot_tier'
+    CHECK (source_binding_type IN ('zone_kind_loot_tier')),
+  source_zone_kind TEXT NOT NULL CHECK (source_zone_kind IN ('standard', 'event', 'staker_gate')),
+  source_loot_tier TEXT NOT NULL CHECK (source_loot_tier IN ('low', 'medium', 'high')),
+  encounter_kind TEXT NOT NULL CHECK (encounter_kind IN ('monster', 'anomaly', 'guardian')),
+  difficulty_label TEXT NOT NULL CHECK (difficulty_label IN ('easy', 'medium', 'hard')),
+  prompt_defaults JSONB NOT NULL DEFAULT '{}'::jsonb,
+  reward_defaults JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cooldown_defaults JSONB NOT NULL DEFAULT '{}'::jsonb,
+  spawn_ttl_sec INTEGER NOT NULL DEFAULT 300,
+  engagement_radius_ratio NUMERIC(6, 3) NOT NULL DEFAULT 0.350,
+  engagement_radius_min_m NUMERIC(8, 2) NOT NULL DEFAULT 18,
+  engagement_radius_max_m NUMERIC(8, 2) NOT NULL DEFAULT 55,
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS encounter_runtime_spawns (
+  encounter_spawn_id UUID PRIMARY KEY,
+  encounter_id UUID NOT NULL UNIQUE,
+  encounter_key TEXT NOT NULL,
+  layer_id TEXT NOT NULL REFERENCES layers(layer_id) ON DELETE CASCADE,
+  source_zone_id UUID NOT NULL REFERENCES zones(zone_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  encounter_kind TEXT NOT NULL CHECK (encounter_kind IN ('monster', 'anomaly', 'guardian')),
+  difficulty_label TEXT,
+  anchor_latitude NUMERIC(10, 7) NOT NULL,
+  anchor_longitude NUMERIC(10, 7) NOT NULL,
+  spawn_cell_code TEXT NOT NULL,
+  spawn_dedup_key TEXT,
+  spawned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  visible_until_at TIMESTAMPTZ NOT NULL,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  despawned_at TIMESTAMPTZ,
+  status TEXT NOT NULL DEFAULT 'active'
+    CHECK (status IN ('active', 'engaged', 'resolved_success', 'resolved_fail', 'despawned', 'expired'))
+);
+
+CREATE TABLE IF NOT EXISTS encounter_runtime_cooldowns (
+  cooldown_id UUID PRIMARY KEY,
+  encounter_key TEXT NOT NULL,
+  layer_id TEXT NOT NULL REFERENCES layers(layer_id) ON DELETE CASCADE,
+  source_zone_id UUID NOT NULL REFERENCES zones(zone_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  source_spawn_id UUID REFERENCES encounter_runtime_spawns(encounter_spawn_id) ON DELETE CASCADE,
+  reason_code TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  cooldown_until_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'cleared'))
+);
+
+CREATE TABLE IF NOT EXISTS encounter_engagements (
+  engagement_id UUID PRIMARY KEY,
+  encounter_id UUID NOT NULL REFERENCES encounter_runtime_spawns(encounter_id) ON DELETE CASCADE,
+  layer_id TEXT NOT NULL REFERENCES layers(layer_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  client_request_id TEXT,
+  engagement_revision TEXT NOT NULL,
+  prompt_kind TEXT NOT NULL DEFAULT 'riddle_question',
+  prompt_text TEXT NOT NULL DEFAULT '',
+  hint_text TEXT,
+  expected_answer TEXT NOT NULL DEFAULT '',
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ,
+  resolved_at TIMESTAMPTZ,
+  closed_at TIMESTAMPTZ,
+  answer_submitted TEXT,
+  outcome_status TEXT NOT NULL DEFAULT 'pending' CHECK (outcome_status IN ('pending', 'success', 'fail')),
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  reward_committed BOOLEAN NOT NULL DEFAULT FALSE,
+  last_resolve_request_id TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'closed'))
+);
+
+CREATE TABLE IF NOT EXISTS encounter_reward_claims (
+  claim_id UUID PRIMARY KEY,
+  engagement_id UUID NOT NULL UNIQUE REFERENCES encounter_engagements(engagement_id) ON DELETE CASCADE,
+  encounter_id UUID NOT NULL REFERENCES encounter_runtime_spawns(encounter_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  claim_kind TEXT NOT NULL DEFAULT 'reward_bundle',
+  status TEXT NOT NULL DEFAULT 'granted' CHECK (status IN ('reserved', 'granted', 'voided')),
+  reward_preview JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  granted_at TIMESTAMPTZ,
+  voided_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ
+);
+
 CREATE INDEX IF NOT EXISTS quests_zone_idx ON quests(zone_id);
+CREATE INDEX IF NOT EXISTS places_slug_idx ON places(slug);
+CREATE INDEX IF NOT EXISTS places_enabled_idx ON places(is_enabled, place_kind);
+CREATE INDEX IF NOT EXISTS external_place_overlay_place_idx
+  ON external_place_overlay_snapshots(place_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS external_place_overlay_place_key_idx
+  ON external_place_overlay_snapshots(place_key, updated_at DESC);
 CREATE INDEX IF NOT EXISTS zones_layer_idx ON zones(layer_id);
+CREATE INDEX IF NOT EXISTS zones_place_idx ON zones(place_id, layer_id);
 CREATE INDEX IF NOT EXISTS quests_layer_idx ON quests(layer_id);
 CREATE INDEX IF NOT EXISTS zones_temporary_idx ON zones(is_temporary, active_from, active_until);
 CREATE INDEX IF NOT EXISTS quests_category_idx ON quests(quest_category);
@@ -193,6 +385,35 @@ CREATE INDEX IF NOT EXISTS quest_completions_wallet_idx ON quest_completions(wal
 CREATE INDEX IF NOT EXISTS messages_thread_idx ON messages(from_address, to_address, created_at DESC);
 CREATE INDEX IF NOT EXISTS xp_logs_wallet_idx ON xp_logs(wallet_address, created_at DESC);
 CREATE INDEX IF NOT EXISTS reward_events_wallet_idx ON reward_events(wallet_address, created_at DESC);
+CREATE INDEX IF NOT EXISTS quest_runtime_completions_wallet_idx
+  ON quest_runtime_completions(wallet_address, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS quest_runtime_completions_dedup_idx
+  ON quest_runtime_completions(quest_id, wallet_address, completion_dedup_key);
+CREATE INDEX IF NOT EXISTS quest_reward_claims_wallet_idx
+  ON quest_reward_claims(wallet_address, created_at DESC);
+CREATE INDEX IF NOT EXISTS quest_cooldowns_wallet_idx
+  ON quest_cooldowns(wallet_address, status, cooldown_until_at DESC);
+CREATE INDEX IF NOT EXISTS quest_cooldowns_quest_wallet_idx
+  ON quest_cooldowns(quest_id, wallet_address, status, cooldown_until_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_templates_lookup_idx
+  ON encounter_templates(layer_id, source_binding_type, source_zone_kind, source_loot_tier, is_enabled);
+CREATE UNIQUE INDEX IF NOT EXISTS encounter_runtime_spawns_dedup_idx
+  ON encounter_runtime_spawns(spawn_dedup_key)
+  WHERE spawn_dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS encounter_runtime_spawns_wallet_layer_idx
+  ON encounter_runtime_spawns(wallet_address, layer_id, status, visible_until_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_runtime_spawns_zone_wallet_idx
+  ON encounter_runtime_spawns(source_zone_id, wallet_address, status, visible_until_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_runtime_cooldowns_wallet_layer_idx
+  ON encounter_runtime_cooldowns(wallet_address, layer_id, status, cooldown_until_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_runtime_cooldowns_key_wallet_idx
+  ON encounter_runtime_cooldowns(encounter_key, wallet_address, status, cooldown_until_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_engagements_encounter_wallet_status_idx
+  ON encounter_engagements(encounter_id, wallet_address, status, started_at DESC);
+CREATE INDEX IF NOT EXISTS encounter_engagements_wallet_client_request_idx
+  ON encounter_engagements(wallet_address, client_request_id);
+CREATE INDEX IF NOT EXISTS encounter_reward_claims_encounter_wallet_idx
+  ON encounter_reward_claims(encounter_id, wallet_address, created_at DESC);
 
 ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT '';
 ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS badges JSONB NOT NULL DEFAULT '[]'::jsonb;
@@ -203,3 +424,18 @@ ALTER TABLE zones ADD COLUMN IF NOT EXISTS size_tier TEXT NOT NULL DEFAULT 'M';
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS drop_rate_pct INTEGER NOT NULL DEFAULT 50;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS min_stake_usd INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS zone_kind TEXT NOT NULL DEFAULT 'standard';
+
+-- Ghostlayer: ritual check-ins for kinship persistence
+CREATE TABLE IF NOT EXISTS ghost_ritual_check_ins (
+  check_in_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  wallet_address TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  checked_in_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  kinship_delta INTEGER NOT NULL DEFAULT 5,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ghost_ritual_check_ins_wallet_idx
+  ON ghost_ritual_check_ins(wallet_address, checked_in_at DESC);
+CREATE INDEX IF NOT EXISTS ghost_ritual_check_ins_node_idx
+  ON ghost_ritual_check_ins(node_id, checked_in_at DESC);

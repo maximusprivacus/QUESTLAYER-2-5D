@@ -6,6 +6,12 @@ import type {
   ZoneSummary
 } from "../types/domain.js";
 import { distanceBetween } from "./geo.js";
+import {
+  loadQuestRuntimeProjectionContext,
+  projectQuestRuntimeState,
+  resolveZoneRuntimeState,
+  toQuestRuntimeReadModel
+} from "./questRuntimeService.js";
 
 export const DEFAULT_LAYER_ID = "core";
 
@@ -130,6 +136,7 @@ function mapQuest(row: Record<string, unknown>, stakeTier: StakeTier): QuestSumm
     questId: String(row.quest_id),
     layerId: String(row.layer_id ?? DEFAULT_LAYER_ID),
     zoneId: String(row.zone_id),
+    placeId: row.place_id === null || row.place_id === undefined ? null : String(row.place_id),
     creatorWalletAddress:
       row.creator_wallet_address === null ? null : String(row.creator_wallet_address),
     title: String(row.title),
@@ -173,6 +180,7 @@ function mapZone(row: Record<string, unknown>): ZoneSummary {
   return {
     zoneId: String(row.zone_id),
     layerId: String(row.layer_id ?? DEFAULT_LAYER_ID),
+    placeId: row.place_id === null || row.place_id === undefined ? null : String(row.place_id),
     name: String(row.name),
     slug: String(row.slug),
     latitude: Number(row.latitude),
@@ -288,6 +296,7 @@ export async function listZones(
   layerId = DEFAULT_LAYER_ID
 ) {
   let stakeTier: StakeTier = "none";
+  let stakedUsd = 0;
 
   if (walletAddress) {
     const stakeResult = await db.query(
@@ -298,7 +307,7 @@ export async function listZones(
       `,
       [walletAddress]
     );
-    const stakedUsd = stakeResult.rows[0]
+    stakedUsd = stakeResult.rows[0]
       ? Number((stakeResult.rows[0] as { staked_usd: string | number }).staked_usd)
       : 0;
     stakeTier = resolveStakeTier(stakedUsd);
@@ -310,6 +319,7 @@ export async function listZones(
       SELECT
         zone_id,
         layer_id,
+        place_id,
         name,
         slug,
         latitude,
@@ -376,6 +386,7 @@ export async function listZones(
         q.is_active,
         q.created_at,
         creator.nickname AS creator_nickname,
+        z.place_id,
         z.latitude AS _zone_lat,
         z.longitude AS _zone_lng
       FROM quests q
@@ -486,6 +497,7 @@ export async function listZones(
   }
 
   const zoneMetaById = new Map<string, { latitude: number; longitude: number; radius: number }>();
+  const runtimeZoneById = new Map<string, ZoneSummary>();
   for (const row of zoneRows) {
     const z = row as { zone_id: string; latitude: number; longitude: number; radius: number };
     zoneMetaById.set(String(z.zone_id), {
@@ -493,6 +505,36 @@ export async function listZones(
       longitude: Number(z.longitude),
       radius: Number(z.radius)
     });
+    const mappedZone = mapZone(row as Record<string, unknown>);
+    runtimeZoneById.set(mappedZone.zoneId, resolveZoneRuntimeState(mappedZone));
+  }
+
+  const runtimeProjectionContext = await loadQuestRuntimeProjectionContext(db, {
+    walletAddress,
+    questIds: allQuests.map((quest) => quest.questId),
+    stakeUsdOverride: stakedUsd
+  });
+
+  for (const quest of allQuests) {
+    const zone = runtimeZoneById.get(quest.zoneId);
+    if (!zone) {
+      continue;
+    }
+    const claimHint = runtimeProjectionContext.latestClaimByQuestId.get(quest.questId) ?? null;
+    if (claimHint) {
+      claimHint.sourceRef.layerId = zone.layerId;
+    }
+    const projection = projectQuestRuntimeState({
+      quest,
+      zone,
+      playerPosition,
+      stakeUsd: runtimeProjectionContext.stakeUsd,
+      activeCooldown: runtimeProjectionContext.activeCooldownByQuestId.get(quest.questId) ?? null,
+      latestCompletion: runtimeProjectionContext.latestCompletionByQuestId.get(quest.questId) ?? null,
+      latestClaim: claimHint
+    });
+    quest.completedByUser = projection.isCompleted;
+    quest.runtime = toQuestRuntimeReadModel(projection);
   }
 
   const zones = zoneRows
@@ -608,9 +650,11 @@ export async function getQuestById(
   db: DatabaseAdapter,
   questId: string,
   walletAddress?: string,
-  layerId?: string
+  layerId?: string,
+  playerPosition?: Coordinates
 ) {
   let stakeTier: StakeTier = "none";
+  let stakedUsd = 0;
   if (walletAddress) {
     const stakeResult = await db.query(
       `
@@ -620,7 +664,7 @@ export async function getQuestById(
       `,
       [walletAddress]
     );
-    const stakedUsd = stakeResult.rows[0]
+    stakedUsd = stakeResult.rows[0]
       ? Number((stakeResult.rows[0] as { staked_usd: string | number }).staked_usd)
       : 0;
     stakeTier = resolveStakeTier(stakedUsd);
@@ -659,6 +703,7 @@ export async function getQuestById(
         q.created_at,
         creator.nickname AS creator_nickname,
         z.layer_id AS zone_layer_id,
+        z.place_id AS zone_place_id,
         z.name AS zone_name,
         z.slug AS zone_slug,
         z.latitude AS zone_latitude,
@@ -707,14 +752,15 @@ export async function getQuestById(
     completedByUser = Boolean(completionResult.rowCount);
   }
 
-  return {
-    quest: mapQuest({
+  const quest = mapQuest({
       ...row,
+      place_id: row.zone_place_id ?? null,
       completed_by_user: completedByUser
-    }, stakeTier),
-    zone: {
+    }, stakeTier);
+  const zone = resolveZoneRuntimeState({
       zoneId: String(row.zone_id),
       layerId: String(row.zone_layer_id ?? DEFAULT_LAYER_ID),
+      placeId: row.zone_place_id ? String(row.zone_place_id) : null,
       name: String(row.zone_name),
       slug: String(row.zone_slug),
       latitude: Number(row.zone_latitude),
@@ -739,6 +785,30 @@ export async function getQuestById(
       minStakeUsd: Number(row.zone_min_stake_usd ?? 0),
       zoneKind: (String(row.zone_zone_kind ?? "standard") as ZoneSummary["zoneKind"]) || "standard",
       quests: []
-    } satisfies ZoneSummary
+    } satisfies ZoneSummary);
+  const runtimeProjectionContext = await loadQuestRuntimeProjectionContext(db, {
+    walletAddress,
+    questIds: [questId],
+    stakeUsdOverride: stakedUsd
+  });
+  const claimHint = runtimeProjectionContext.latestClaimByQuestId.get(questId) ?? null;
+  if (claimHint) {
+    claimHint.sourceRef.layerId = zone.layerId;
+  }
+  const projection = projectQuestRuntimeState({
+    quest,
+    zone,
+    playerPosition,
+    stakeUsd: runtimeProjectionContext.stakeUsd,
+    activeCooldown: runtimeProjectionContext.activeCooldownByQuestId.get(questId) ?? null,
+    latestCompletion: runtimeProjectionContext.latestCompletionByQuestId.get(questId) ?? null,
+    latestClaim: claimHint
+  });
+  quest.completedByUser = projection.isCompleted;
+  quest.runtime = toQuestRuntimeReadModel(projection);
+
+  return {
+    quest,
+    zone
   };
 }
