@@ -4,8 +4,8 @@
 // Adapts existing gridService + layerService + profileService data into the
 // v2 CellEvaluateResponseDTO / LayerBootstrapResponseDTO shapes.
 //
-// Limitations (Milestone 1):
-//   - No canonical encounter, route, or place entities yet.
+// Limitations (Milestone 1+ runtime bridge):
+//   - Evaluate does not yet project or advance the newer route seam.
 //   - Idempotency uses an in-memory LRU; production should use Redis or DB.
 //   - Traversed cells are derived from prev→current only (no breadcrumb log).
 //   - Profile overlay deltas are always null (no delta tracking yet).

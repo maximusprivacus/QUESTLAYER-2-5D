@@ -1,3 +1,14 @@
+import type {
+  EntityRefDTO,
+  GatingStatusDTO,
+  EncounterEngagementDTO,
+  EncounterOutcomeDTO,
+  EncounterPromptDTO,
+  RouteReadProgressDTO,
+  PlaceReadSummaryDTO,
+  VisibilityEncounterSummaryDTO
+} from "../../../shared/dto";
+
 export type ConfirmationType = "AUTO" | "QUESTION" | "SCAN_QR" | "PHOTO";
 export type TrackingMode = "simulation" | "gps";
 export type LootTier = "low" | "medium" | "high";
@@ -33,6 +44,8 @@ export interface QuestSummary {
   questId: string;
   layerId: string;
   zoneId: string;
+  zoneRef?: EntityRefDTO | null;
+  placeRef?: EntityRefDTO | null;
   creatorWalletAddress: string | null;
   title: string;
   description: string;
@@ -56,11 +69,22 @@ export interface QuestSummary {
   createdAt: string;
   completedByUser?: boolean;
   creatorNickname?: string | null;
+  runtimeAvailabilityState?: "eligible" | "gated" | "completed";
+  runtimeProgressState?: "not_started" | "completed" | "cooldown_active";
+  gating?: GatingStatusDTO;
+  isRepeatable?: boolean;
+  cooldownUntilAt?: string | null;
+  nextEligibleAt?: string | null;
+  lastCompletedAt?: string | null;
+  autoCompletableNow?: boolean;
+  runtimeDistanceMeters?: number | null;
+  placeSummary?: PlaceReadSummaryDTO | null;
 }
 
 export interface ZoneSummary {
   zoneId: string;
   layerId: string;
+  placeRef?: EntityRefDTO | null;
   name: string;
   slug: string;
   latitude: number;
@@ -86,6 +110,12 @@ export interface ZoneSummary {
   zoneKind?: "standard" | "event" | "staker_gate";
   distanceMeters?: number;
   status?: "inside" | "nearby" | "available" | "completed";
+  runtimeAvailabilityState?: "active" | "gated" | "inactive";
+  gating?: GatingStatusDTO;
+  activeQuestCount?: number;
+  visibleEncounterCount?: number;
+  linkedEncounters?: VisibilityEncounterSummaryDTO[];
+  placeSummary?: PlaceReadSummaryDTO | null;
   quests: QuestSummary[];
   /** XP from quest pins inside zone boundary (server) */
   pinXpTotal?: number;
@@ -115,6 +145,65 @@ export interface ZoneDetails extends ZoneSummary {
 export interface QuestDetailsResponse {
   quest: QuestSummary;
   zone: ZoneSummary;
+}
+
+export interface EncounterSummary {
+  encounterId: string;
+  layerId: string;
+  sourceRef: EntityRefDTO | null;
+  encounterKind: "monster" | "anomaly" | "guardian";
+  difficultyLabel: string | null;
+  latitude: number;
+  longitude: number;
+  availabilityState?: "gated" | "active" | "expired";
+  visibilityState: "hidden" | "visible" | "engageable" | "engaged";
+  engageable: boolean;
+  gating: GatingStatusDTO;
+  distanceMeters: number | null;
+  expiresAt: string | null;
+  cooldownUntilAt: string | null;
+  spawnStatus: "active" | "engaged" | "despawned" | "expired" | "cooldown";
+  isVisibleInSlice: boolean;
+  status?: VisibilityEncounterSummaryDTO["status"];
+  despawnsAt?: string | null;
+}
+
+export interface EncounterDetails extends EncounterSummary {
+  activeEngagement: EncounterEngagementDTO | null;
+  activePrompt: EncounterPromptDTO | null;
+  latestOutcome: EncounterOutcomeDTO | null;
+  spawnedAt: string | null;
+}
+
+export interface RouteCheckpointSummary {
+  checkpointId: string;
+  checkpointOrder: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  placeRef: EntityRefDTO | null;
+  zoneRef: EntityRefDTO | null;
+  status: "pending" | "next" | "completed";
+  distanceMeters: number | null;
+}
+
+export interface RouteSummary {
+  routeId: string;
+  layerId: string;
+  name: string;
+  slug: string;
+  routeKind: "linear" | "loop" | "tour";
+  placeRef: EntityRefDTO | null;
+  zoneRef: EntityRefDTO | null;
+  checkpointCount: number;
+  estimatedDurationMin: number | null;
+  distanceToStartMeters: number | null;
+  progress: RouteReadProgressDTO;
+}
+
+export interface RouteDetails extends RouteSummary {
+  checkpoints: RouteCheckpointSummary[];
 }
 
 export interface UserProfile {

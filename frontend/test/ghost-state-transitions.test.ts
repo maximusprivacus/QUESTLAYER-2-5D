@@ -136,7 +136,9 @@ test("quest completion transition updates progression without changing selector 
   assert.ok(next.bond.data && state.bond.data);
   assert.ok(next.traits.data && state.traits.data);
   assert.ok(next.season.data && state.season.data);
+  const nextSeasonXp = next.season.data.xpValue ?? 0;
+  const previousSeasonXp = state.season.data.xpValue ?? 0;
   assert.equal(next.bond.data.kinship > state.bond.data.kinship, true);
   assert.equal(next.traits.data.experience > state.traits.data.experience, true);
-  assert.equal(next.season.data.xpValue > (state.season.data.xpValue ?? 0), true);
+  assert.equal(nextSeasonXp > previousSeasonXp, true);
 });

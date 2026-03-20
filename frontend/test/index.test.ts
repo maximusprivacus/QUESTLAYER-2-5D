@@ -5,3 +5,8 @@ import "./ghost-state-transitions.test";
 import "./quest-detail-view-ghost-integration.test";
 import "./routing-smoke.test";
 import "./questlayer-guards.test";
+import "./shell-state-hooks.test";
+import "./v2-place-zone-adapters.test";
+import "./v2-quest-adapters.test";
+import "./v2-encounter-adapters.test";
+import "./v2-route-adapters.test";

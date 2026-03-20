@@ -1,7 +1,6 @@
 import clsx from "clsx";
 import { useRouter } from "next/router";
 import {
-  startTransition,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -16,6 +15,8 @@ import {
 import { DEMO_PLAYERS } from "../game/demoPlayers";
 import { PLZEN_CENTER } from "../game/constants";
 import type {
+  EncounterDetails,
+  EncounterSummary,
   ConfirmationType,
   Coordinates,
   LayerDefinition,
@@ -31,9 +32,30 @@ import type {
   ZoneGeometryRecord,
   ZoneSummary
 } from "../game/types";
+import type {
+  PlaceReadSummaryDTO,
+  QuestReadSummaryDTO,
+  VisibilityEncounterSummaryDTO,
+  ZoneReadSummaryDTO
+} from "../../../shared/dto";
 import { useSimulationController } from "../hooks/useSimulationController";
 import { useMockNearbyPlayers } from "../hooks/useMockNearbyPlayers";
+import {
+  adaptV2EncounterSummary,
+  adaptV2QuestSummaryToLegacyQuest,
+  mergeLegacyZoneWithV2Summary
+} from "../game/v2ContentAdapters";
+import { useSelectionState } from "../runtime/useSelectionState";
+import { useDetailSurfaceState } from "../runtime/useDetailSurfaceState";
+import { useEntityDetailState } from "../runtime/useEntityDetailState";
+import { useEncounterInteractionState } from "../runtime/useEncounterInteractionState";
 import { useV2RuntimeBridge } from "../runtime/useV2RuntimeBridge";
+import {
+  fetchV2PlaceList,
+  fetchV2QuestList,
+  fetchV2ZoneList,
+} from "../runtime/v2ContentApi";
+import { EncounterDetailView } from "./EncounterDetailView";
 import { GhostLayerHub } from "../layers/ghost/GhostLayerHub";
 import { GhostPoiSheet } from "../layers/ghost/components/GhostPoiSheet";
 import { GhostProfileSummaryCard } from "../layers/ghost/components/GhostProfileSummaryCard";
@@ -286,11 +308,11 @@ export function QuestLayerPage({
   const [walletAddress, setWalletAddress] = useState("");
   const [activePanel, setActivePanel] = useState<PanelId>(defaultPanel);
   const [panelOpen, setPanelOpen] = useState(defaultPanel !== "map");
-  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
-  const [selectedQuestId, setSelectedQuestId] = useState<string | null>(null);
   const [activeLayerId, setActiveLayerId] = useState("core");
   const [layers, setLayers] = useState<LayerDefinition[]>([]);
   const [zones, setZones] = useState<ZoneSummary[]>([]);
+  const [v2ZoneSummaries, setV2ZoneSummaries] = useState<ZoneReadSummaryDTO[]>([]);
+  const [v2QuestSummaries, setV2QuestSummaries] = useState<QuestReadSummaryDTO[]>([]);
   const [standaloneQuests, setStandaloneQuests] = useState<QuestSummary[]>([]);
   const [zoneGeometries, setZoneGeometries] = useState<ZoneGeometryRecord[]>([]);
   const [layerWorldMeta, setLayerWorldMeta] = useState<{
@@ -302,8 +324,7 @@ export function QuestLayerPage({
     focusCellCode: string | null;
     focusCellName: string | null;
   } | null>(null);
-  const [zoneDetails, setZoneDetails] = useState<ZoneDetails | null>(null);
-  const [questDetails, setQuestDetails] = useState<QuestDetailsResponse | null>(null);
+  const [placeSummaries, setPlaceSummaries] = useState<PlaceReadSummaryDTO[]>([]);
   const [profileOverview, setProfileOverview] = useState<ProfileOverview | null>(null);
   const [messageThread, setMessageThread] = useState<MessageRecord[]>([]);
   const [messageDraft, setMessageDraft] = useState("");
@@ -358,7 +379,6 @@ export function QuestLayerPage({
   const [cameraMode, setCameraMode] = useState<"follow" | "top">("follow");
   const [exploreTab, setExploreTab] = useState<"zones" | "quests">("zones");
   const [profileActivityTab, setProfileActivityTab] = useState<"xp" | "quests">("xp");
-  const [zoneOpenedFromExplore, setZoneOpenedFromExplore] = useState(false);
   const [zoneListView, setZoneListView] = useState<"list" | "cards">("list");
   const [cameraFlyoutOpen, setCameraFlyoutOpen] = useState(false);
   const [layerPickerOpen, setLayerPickerOpen] = useState(false);
@@ -387,6 +407,13 @@ export function QuestLayerPage({
   const [showRuntimeDebug, setShowRuntimeDebug] = useState(false);
   const [, startUiTransition] = useTransition();
   const router = useRouter();
+  const selection = useSelectionState();
+  const {
+    selectedZoneId,
+    selectedQuestId,
+    selectedEncounterId,
+    zoneOpenedFromExplore
+  } = selection;
 
   const simulation = useSimulationController(PLZEN_CENTER);
   const deferredPlayerPosition = useDeferredValue(simulation.playerPosition);
@@ -771,13 +798,7 @@ export function QuestLayerPage({
   ]);
 
   useEffect(() => {
-    const selectedZonePreview = zones.find((zone) => zone.zoneId === selectedZoneId);
-    if (
-      !selectedZoneId ||
-      !selectedZonePreview ||
-      selectedZonePreview.layerId !== activeLayerId
-    ) {
-      setZoneDetails(null);
+    if (!sessionReady) {
       return;
     }
 
@@ -785,24 +806,30 @@ export function QuestLayerPage({
 
     async function run() {
       try {
-        const details = await apiRequest<ZoneDetails>(
-          `/zones/${selectedZoneId}${buildQuery({
-            wallet_address: hasActiveProfile ? walletAddress : undefined,
-            layer_id: activeLayerId,
-            latitude: simulation.playerPosition.latitude,
-            longitude: simulation.playerPosition.longitude
-          })}`,
-          { signal: controller.signal }
-        );
-        setZoneDetails(details);
+        const [zoneResponse, placeResponse] = await Promise.all([
+          fetchV2ZoneList({
+            walletAddress: hasActiveProfile ? walletAddress : undefined,
+            layerId: activeLayerId,
+            lat: worldSyncPosition.latitude,
+            lng: worldSyncPosition.longitude,
+            limit: 120,
+            signal: controller.signal
+          }),
+          fetchV2PlaceList({
+            lat: worldSyncPosition.latitude,
+            lng: worldSyncPosition.longitude,
+            limit: 120,
+            signal: controller.signal
+          })
+        ]);
+        setV2ZoneSummaries(zoneResponse.zones ?? []);
+        setPlaceSummaries(placeResponse.places ?? []);
       } catch (error) {
         if (isAbortError(error)) {
           return;
         }
-        setNotice({
-          tone: "error",
-          message: error instanceof Error ? error.message : "Failed to load zone details."
-        });
+        setV2ZoneSummaries([]);
+        setPlaceSummaries([]);
       }
     }
 
@@ -812,70 +839,85 @@ export function QuestLayerPage({
       controller.abort();
     };
   }, [
-    hasActiveProfile,
+    sessionReady,
     activeLayerId,
-    refreshIndex,
-    selectedZoneId,
-    simulation.playerPosition.latitude,
-    simulation.playerPosition.longitude,
-    walletAddress
+    walletAddress,
+    hasActiveProfile,
+    worldSyncPosition.latitude,
+    worldSyncPosition.longitude,
+    refreshIndex
   ]);
+
+  useEffect(() => {
+    if (!sessionReady) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    async function run() {
+      try {
+        const response = await fetchV2QuestList({
+          walletAddress: hasActiveProfile ? walletAddress : undefined,
+          layerId: activeLayerId,
+          lat: worldSyncPosition.latitude,
+          lng: worldSyncPosition.longitude,
+          signal: controller.signal
+        });
+        setV2QuestSummaries(response.quests ?? []);
+      } catch (error) {
+        if (isAbortError(error)) {
+          return;
+        }
+        setV2QuestSummaries([]);
+      }
+    }
+
+    void run();
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    sessionReady,
+    activeLayerId,
+    walletAddress,
+    hasActiveProfile,
+    worldSyncPosition.latitude,
+    worldSyncPosition.longitude,
+    refreshIndex
+  ]);
+
+  const {
+    zoneDetails,
+    selectedPlaceDetail,
+    questDetails,
+    zoneEncounterSummaries,
+    encounterDetails,
+    setEncounterDetails
+  } = useEntityDetailState({
+    selection,
+    activeLayerId,
+    walletAddress,
+    hasActiveProfile,
+    playerPosition: simulation.playerPosition,
+    refreshIndex,
+    zones,
+    standaloneQuests,
+    v2ZoneSummaries,
+    v2QuestSummaries,
+    placeSummaries,
+    onError: (message) =>
+      setNotice({
+        tone: "error",
+        message
+      })
+  });
 
   const standaloneQuestIds = useMemo(
     () => new Set(standaloneQuests.map((q) => q.questId)),
     [standaloneQuests]
   );
-
-  useEffect(() => {
-    const selectedQuestPreview =
-      standaloneQuests.find((quest) => quest.questId === selectedQuestId) ??
-      zones.flatMap((zone) => zone.quests).find((quest) => quest.questId === selectedQuestId);
-    if (
-      !selectedQuestId ||
-      !selectedQuestPreview ||
-      selectedQuestPreview.layerId !== activeLayerId
-    ) {
-      setQuestDetails(null);
-      return;
-    }
-
-    const controller = new AbortController();
-
-    async function run() {
-      try {
-        const details = await apiRequest<QuestDetailsResponse>(
-          `/zones/quest/${selectedQuestId}${buildQuery({
-            wallet_address: hasActiveProfile ? walletAddress : undefined,
-            layer_id: activeLayerId
-          })}`,
-          { signal: controller.signal }
-        );
-        setQuestDetails(details);
-      } catch (error) {
-        if (isAbortError(error)) {
-          return;
-        }
-        setNotice({
-          tone: "error",
-          message: error instanceof Error ? error.message : "Failed to load quest."
-        });
-      }
-    }
-
-    void run();
-
-    return () => {
-      controller.abort();
-    };
-  }, [
-    hasActiveProfile,
-    activeLayerId,
-    refreshIndex,
-    selectedQuestId,
-    walletAddress,
-    standaloneQuests,
-    zones
-  ]);
 
   useEffect(() => {
     if (activePanel !== "messages" || !selectedPeer || !hasActiveProfile || !walletAddress) {
@@ -990,6 +1032,30 @@ export function QuestLayerPage({
     () => new Map(zoneGeometries.map((g) => [g.zoneId, g])),
     [zoneGeometries]
   );
+  const v2ZoneSummaryById = useMemo(
+    () => new Map(v2ZoneSummaries.map((zone) => [zone.zoneId, zone])),
+    [v2ZoneSummaries]
+  );
+  const placeSummaryById = useMemo(
+    () => new Map(placeSummaries.map((place) => [place.placeId, place])),
+    [placeSummaries]
+  );
+  const legacyQuestById = useMemo(() => {
+    const map = new Map<string, QuestSummary>();
+    zones.forEach((zone) => {
+      zone.quests.forEach((quest) => {
+        if (!map.has(quest.questId)) {
+          map.set(quest.questId, quest);
+        }
+      });
+    });
+    standaloneQuests.forEach((quest) => {
+      if (!map.has(quest.questId)) {
+        map.set(quest.questId, quest);
+      }
+    });
+    return map;
+  }, [standaloneQuests, zones]);
 
   const zonesEnriched = useMemo(() => {
     const pos = simulation.playerPosition;
@@ -1009,6 +1075,30 @@ export function QuestLayerPage({
       return zone;
     });
   }, [zones, geometryByZone, simulation.playerPosition.latitude, simulation.playerPosition.longitude]);
+  const exploreZones = useMemo(
+    () =>
+      zonesEnriched.map((zone) => {
+        const v2Zone = v2ZoneSummaryById.get(zone.zoneId) ?? null;
+        const placeSummary = v2Zone?.placeRef
+          ? placeSummaryById.get(v2Zone.placeRef.entityId) ?? null
+          : null;
+        return mergeLegacyZoneWithV2Summary(zone, v2Zone, placeSummary);
+      }),
+    [zonesEnriched, v2ZoneSummaryById, placeSummaryById]
+  );
+  const exploreQuestList = useMemo(() => {
+    if (v2QuestSummaries.length === 0) {
+      return Array.from(legacyQuestById.values());
+    }
+
+    return v2QuestSummaries.map((quest) =>
+      adaptV2QuestSummaryToLegacyQuest(
+        quest,
+        legacyQuestById.get(quest.questId) ?? null,
+        quest.placeRef ? placeSummaryById.get(quest.placeRef.entityId) ?? null : null
+      )
+    );
+  }, [legacyQuestById, placeSummaryById, v2QuestSummaries]);
 
   const ghostState = useGhostLayerState({
     activeLayerId,
@@ -1043,18 +1133,55 @@ export function QuestLayerPage({
   );
 
   const selectedZone =
-    zoneDetails ?? zonesEnriched.find((zone) => zone.zoneId === selectedZoneId) ?? null;
+    zoneDetails ?? exploreZones.find((zone) => zone.zoneId === selectedZoneId) ?? null;
+  const selectedZoneEncounters = useMemo<EncounterSummary[]>(() => {
+    if (zoneEncounterSummaries.length > 0) {
+      return zoneEncounterSummaries;
+    }
+    return (selectedZone?.linkedEncounters ?? []).map((encounter: VisibilityEncounterSummaryDTO) =>
+      adaptV2EncounterSummary(encounter)
+    );
+  }, [selectedZone, zoneEncounterSummaries]);
   const currentQuest =
     questDetails?.quest ??
-    standaloneQuests.find((quest) => quest.questId === selectedQuestId) ??
-    selectedZone?.quests.find((quest) => quest.questId === selectedQuestId) ??
+    exploreQuestList.find((quest: QuestSummary) => quest.questId === selectedQuestId) ??
+    selectedZone?.quests.find((quest: QuestSummary) => quest.questId === selectedQuestId) ??
     null;
+  const currentEncounter =
+    encounterDetails ??
+    (selectedEncounterId
+      ? (() => {
+          const summary =
+            selectedZoneEncounters.find(
+              (encounter: EncounterSummary) => encounter.encounterId === selectedEncounterId
+            ) ?? null;
+          return summary
+            ? {
+                ...summary,
+                activeEngagement: null,
+                activePrompt: null,
+                latestOutcome: null,
+                spawnedAt: null
+              }
+            : null;
+        })()
+      : null);
+  const encounterInteraction = useEncounterInteractionState({
+    encounter: currentEncounter,
+    walletAddress,
+    activeLayerId,
+    playerPosition: simulation.playerPosition,
+    requireActiveProfile,
+    onEncounterUpdate: setEncounterDetails,
+    onNotice: setNotice,
+    onRefresh: () => setRefreshIndex((current) => current + 1)
+  });
   const activeLayer = selectableLayers.find((layer) => layer.layerId === activeLayerId) ?? null;
   const activeLayerExtension = getLayerExtension(activeLayerId);
-  const nearestZones = zonesEnriched.slice(0, 5);
+  const nearestZones = exploreZones.slice(0, 5);
 
   const zonePanelList = useMemo(() => {
-    let list = zonesEnriched.length ? [...zonesEnriched] : [];
+    let list = exploreZones.length ? [...exploreZones] : [];
     if (zoneFilter === "reachable") {
       list = list.filter(
         (z) =>
@@ -1063,7 +1190,9 @@ export function QuestLayerPage({
           (z.distanceMeters != null && z.distanceMeters <= 2000)
       );
     } else if (zoneFilter === "money") {
-      list = list.filter((z) => z.quests.some((q) => q.questCategory === "money"));
+      list = list.filter((z: ZoneSummary) =>
+        z.quests.some((q: QuestSummary) => q.questCategory === "money")
+      );
     } else if (zoneFilter === "events") {
       list = list.filter((z) => z.isTemporary);
     }
@@ -1084,21 +1213,21 @@ export function QuestLayerPage({
       case "xp":
         list.sort(
           (a, b) =>
-            b.quests.reduce((s, q) => s + q.xpReward, 0) -
-            a.quests.reduce((s, q) => s + q.xpReward, 0)
+            b.quests.reduce((s: number, q: QuestSummary) => s + q.xpReward, 0) -
+            a.quests.reduce((s: number, q: QuestSummary) => s + q.xpReward, 0)
         );
         break;
       default:
         break;
     }
     return list;
-  }, [zonesEnriched, zoneFilter, zoneSort]);
+  }, [exploreZones, zoneFilter, zoneSort]);
 
   const questZoneDistance = useMemo(() => {
     const m = new Map<string, number>();
-    zonesEnriched.forEach((z) => m.set(z.zoneId, z.distanceMeters ?? Number.POSITIVE_INFINITY));
+    exploreZones.forEach((z) => m.set(z.zoneId, z.distanceMeters ?? Number.POSITIVE_INFINITY));
     return m;
-  }, [zonesEnriched]);
+  }, [exploreZones]);
 
   const questPinDistanceMeters = useMemo(() => {
     const m = new Map<string, number>();
@@ -1115,7 +1244,7 @@ export function QuestLayerPage({
   }, [standaloneQuests, worldSyncPosition.latitude, worldSyncPosition.longitude]);
 
   const questPanelList = useMemo(() => {
-    const base = allQuestsInLayer.filter((q) =>
+    const base = exploreQuestList.filter((q) =>
       questPanelTab === "active" ? !q.completedByUser : q.completedByUser
     );
     let list = [...base];
@@ -1127,6 +1256,7 @@ export function QuestLayerPage({
       list = list.filter((q) => standaloneQuestIds.has(q.questId));
     }
     const dist = (q: QuestSummary) =>
+      q.runtimeDistanceMeters ??
       questPinDistanceMeters.get(q.questId) ??
       questZoneDistance.get(q.zoneId) ??
       Number.POSITIVE_INFINITY;
@@ -1150,7 +1280,7 @@ export function QuestLayerPage({
     }
     return list;
   }, [
-    allQuestsInLayer,
+    exploreQuestList,
     questPanelTab,
     questFilter,
     questSort,
@@ -1162,7 +1292,7 @@ export function QuestLayerPage({
   const selectedMapPlayer =
     mockNearbyPlayers.find((player) => player.playerId === selectedMapPlayerId) ?? null;
   const filteredMapZones = useMemo(() => {
-    const filtered = zonesEnriched.filter((zone) => {
+    const filtered = exploreZones.filter((zone) => {
         const sizeTier = zone.sizeTier ?? "M";
         if (!visibleZoneSizes.includes(sizeTier)) {
           return false;
@@ -1183,9 +1313,9 @@ export function QuestLayerPage({
       });
 
     // Never blank the whole map because of an overly strict default or stale toggle combo.
-    return filtered.length > 0 ? filtered : zonesEnriched;
+    return filtered.length > 0 ? filtered : exploreZones;
   }, [
-      zonesEnriched,
+      exploreZones,
       visibleZoneSizes,
       maxVisibleZoneDistance,
       showInactiveZones,
@@ -1199,20 +1329,22 @@ export function QuestLayerPage({
       })
     : undefined;
   const starterZone =
-    zonesEnriched.find(
-      (zone) =>
-        zone.quests.some((quest) => !quest.completedByUser) &&
-        zone.quests.some((quest) =>
+    exploreZones.find(
+      (zone: ZoneSummary) =>
+        zone.quests.some((quest: QuestSummary) => !quest.completedByUser) &&
+        zone.quests.some((quest: QuestSummary) =>
           ["AUTO", "QUESTION", "SCAN_QR"].includes(quest.requiredConfirmation)
         )
     ) ??
-    zonesEnriched.find((zone) => zone.quests.some((quest) => !quest.completedByUser)) ??
-    zonesEnriched[0] ??
+    exploreZones.find((zone: ZoneSummary) =>
+      zone.quests.some((quest: QuestSummary) => !quest.completedByUser)
+    ) ??
+    exploreZones[0] ??
     null;
   const guidedZone = selectedZone ?? starterZone;
   const guidedQuest =
     (currentQuest && currentQuest.zoneId === guidedZone?.zoneId ? currentQuest : null) ??
-    guidedZone?.quests.find((quest) => !quest.completedByUser) ??
+    guidedZone?.quests.find((quest: QuestSummary) => !quest.completedByUser) ??
     guidedZone?.quests[0] ??
     null;
   const activeDockPanel =
@@ -1229,11 +1361,11 @@ export function QuestLayerPage({
     if (!profileOverview) return 0;
     const zoneIds = new Set<string>();
     profileOverview.completedQuestIds.forEach((qid) => {
-      const q = allQuestsInLayer.find((x) => x.questId === qid);
+      const q = exploreQuestList.find((x) => x.questId === qid) ?? allQuestsInLayer.find((x) => x.questId === qid);
       if (q) zoneIds.add(q.zoneId);
     });
     return zoneIds.size;
-  }, [profileOverview, allQuestsInLayer]);
+  }, [profileOverview, allQuestsInLayer, exploreQuestList]);
 
   const profileRank = useMemo(() => {
     if (!profileOverview) return null;
@@ -1265,8 +1397,11 @@ export function QuestLayerPage({
       return;
     }
 
-    setSelectedZoneId(starterZone.zoneId);
-  }, [hasActiveProfile, selectedZoneId, starterZone]);
+    selection.selectZone(starterZone.zoneId, {
+      fromExplore: false,
+      placeId: starterZone.placeRef?.entityId ?? starterZone.placeSummary?.placeId ?? null
+    });
+  }, [hasActiveProfile, selectedZoneId, selection, starterZone]);
 
   useEffect(() => {
     if (
@@ -1280,13 +1415,13 @@ export function QuestLayerPage({
       return;
     }
 
-    const zone = zonesEnriched.find((entry) => entry.zoneId === questDetails.zone.zoneId);
+    const zone = exploreZones.find((entry) => entry.zoneId === questDetails.zone.zoneId);
     if (zone?.status !== "inside") {
       return;
     }
 
     void handleQuestCompletion();
-  }, [selectedQuestId, isSubmitting, lastCompletedQuestId, questDetails, zonesEnriched]);
+  }, [selectedQuestId, isSubmitting, lastCompletedQuestId, questDetails, exploreZones]);
 
   useEffect(() => {
     const statePayload = {
@@ -1313,7 +1448,7 @@ export function QuestLayerPage({
       zoneGeometryCount: zoneGeometries.length,
       selectedZoneId,
       selectedQuestId,
-      nearbyZones: zonesEnriched.slice(0, 5).map((zone) => ({
+      nearbyZones: exploreZones.slice(0, 5).map((zone) => ({
         zoneId: zone.zoneId,
         name: zone.name,
         status: zone.status,
@@ -1347,95 +1482,54 @@ export function QuestLayerPage({
     themeMode,
     zoneGeometries.length,
     walletAddress,
-    zonesEnriched
+    exploreZones
   ]);
 
-  function closePanel() {
-    startUiTransition(() => {
-      setZoneOpenedFromExplore(false);
-      if (activePanel === "zone" || activePanel === "explore") {
-        setSelectedZoneId(null);
-      }
-      setActivePanel("map");
-      setPanelOpen(false);
-    });
-  }
+  const detailSurface = useDetailSurfaceState({
+    activePanel,
+    setActivePanel,
+    setPanelOpen,
+    setExploreTab,
+    setChatSubView,
+    setChatRecentExpanded,
+    selection,
+    clearGhostPoi: ghostState.clearSelectedPoi,
+    startUiTransition
+  });
 
-  function showPanel(panel: PanelId, options?: { open?: boolean; chatThread?: boolean }) {
-    startUiTransition(() => {
-      if (panel === "messages") {
-        setChatSubView(options?.chatThread ? "thread" : "list");
-        if (!options?.chatThread) {
-          setChatRecentExpanded(false);
-        }
-      }
-      setActivePanel(panel);
-      setPanelOpen(options?.open ?? true);
-    });
-  }
-
-  function openZone(zoneId: string) {
-    startTransition(() => {
-      setSelectedZoneId(zoneId);
-      setSelectedQuestId(null);
-      ghostState.clearSelectedPoi();
-      setZoneOpenedFromExplore(false);
-      setActivePanel("zone");
-      setPanelOpen(true);
-    });
-  }
-
-  function openZoneFromExplore(zoneId: string) {
-    startTransition(() => {
-      setSelectedZoneId(zoneId);
-      setSelectedQuestId(null);
-      ghostState.clearSelectedPoi();
-      setZoneOpenedFromExplore(true);
-      setExploreTab("zones");
-      setActivePanel("explore");
-      setPanelOpen(true);
-    });
-  }
-
-  function backFromExploreZoneDetail() {
-    startTransition(() => {
-      setSelectedZoneId(null);
-      setZoneOpenedFromExplore(false);
-    });
-  }
+  const {
+    closePanel,
+    showPanel,
+    openZone,
+    openZoneFromExplore,
+    backFromExploreZoneDetail,
+    openExploreLists
+  } = detailSurface;
 
   function openQuest(questId: string) {
-    startTransition(() => {
-      setSelectedQuestId(questId);
-      ghostState.clearSelectedPoi();
-    });
+    detailSurface.openQuest(questId);
     setLastCompletedQuestId(null);
   }
 
   function openQuestFromList(quest: QuestSummary) {
-    startTransition(() => {
-      setSelectedZoneId(quest.zoneId);
-      setSelectedQuestId(quest.questId);
-      ghostState.clearSelectedPoi();
-    });
+    detailSurface.openQuestFromList(quest);
     setLastCompletedQuestId(null);
   }
 
+  function openEncounter(encounterId: string) {
+    detailSurface.openEncounter(encounterId);
+  }
+
+  function closeEncounterModal() {
+    detailSurface.closeEncounterModal();
+    encounterInteraction.reset();
+  }
+
   function closeQuestModal() {
-    setSelectedQuestId(null);
+    detailSurface.closeQuestModal();
     setQuestionAnswer("");
     setScanToken("");
     setPhotoReference("");
-  }
-
-  function openExploreLists() {
-    startTransition(() => {
-      setSelectedZoneId(null);
-      setSelectedQuestId(null);
-      setZoneOpenedFromExplore(false);
-      setActivePanel("explore");
-      setPanelOpen(true);
-    });
   }
 
   function openPrimaryQuestPanel() {
@@ -1444,7 +1538,7 @@ export function QuestLayerPage({
     }
     const nextQuest =
       guidedQuest ??
-      selectedZone?.quests.find((quest) => !quest.completedByUser) ??
+      selectedZone?.quests.find((quest: QuestSummary) => !quest.completedByUser) ??
       nearestZones.find((zone) => zone.quests[0])?.quests[0] ??
       null;
 
@@ -1454,7 +1548,10 @@ export function QuestLayerPage({
       return;
     }
 
-    setSelectedZoneId(nextQuest.zoneId);
+    selection.selectZone(nextQuest.zoneId, {
+      fromExplore: false,
+      placeId: nextQuest.placeRef?.entityId ?? nextQuest.placeSummary?.placeId ?? null
+    });
     openQuest(nextQuest.questId);
   }
 
@@ -1470,14 +1567,9 @@ export function QuestLayerPage({
     }
 
     if (panel === "explore") {
-      startTransition(() => {
-        setSelectedZoneId(null);
-        setSelectedQuestId(null);
-        setZoneOpenedFromExplore(false);
-        setExploreTab("zones");
-        setActivePanel("explore");
-        setPanelOpen(true);
-      });
+      selection.clearAllSelections();
+      setExploreTab("zones");
+      showPanel("explore", { open: true });
       return;
     }
 
@@ -1517,10 +1609,8 @@ export function QuestLayerPage({
     }
 
     const targetLayer = selectableLayers.find((layer) => layer.layerId === sanitizedLayerId);
-    setSelectedZoneId(null);
-    setSelectedQuestId(null);
-    setZoneDetails(null);
-    setQuestDetails(null);
+    selection.clearAllSelections();
+    setEncounterDetails(null);
     setZoneGeometries([]);
     setActiveLayerId(sanitizedLayerId);
     setCreateQuestForm((current) => ({
@@ -1554,8 +1644,7 @@ export function QuestLayerPage({
       setHasActiveProfile(true);
       setProfileOverview(overview);
       setLoginNickname(overview.profile.nickname);
-      setSelectedZoneId(null);
-      setSelectedQuestId(null);
+      selection.clearAllSelections();
       setMessageDraft("");
       setMessageThread([]);
       setLastCompletedQuestId(null);
@@ -1594,8 +1683,7 @@ export function QuestLayerPage({
     setHasActiveProfile(false);
     setWalletAddress("");
     setProfileOverview(null);
-    setSelectedZoneId(null);
-    setSelectedQuestId(null);
+    selection.clearAllSelections();
     setMessageDraft("");
     setMessageThread([]);
     setLastCompletedQuestId(null);
@@ -1779,8 +1867,10 @@ export function QuestLayerPage({
         token: ""
       }));
       startUiTransition(() => {
-        setSelectedQuestId(response.quest.questId);
-        setSelectedZoneId(response.quest.zoneId);
+        selection.selectQuest(response.quest.questId, {
+          zoneId: response.quest.zoneId,
+          placeId: null
+        });
         setActivePanel("quest");
         setPanelOpen(true);
       });
@@ -1981,8 +2071,7 @@ export function QuestLayerPage({
     if (nickname) {
       setLoginNickname(nickname);
     }
-    setSelectedQuestId(null);
-    setSelectedZoneId(null);
+    selection.clearAllSelections();
     setMessageDraft("");
     setLastCompletedQuestId(null);
     setAuthError(null);
@@ -2045,7 +2134,10 @@ export function QuestLayerPage({
           (z) =>
             z.name.toLowerCase().includes(sq) ||
             z.slug.toLowerCase().includes(sq) ||
-            (z.district?.toLowerCase().includes(sq) ?? false)
+            (z.district?.toLowerCase().includes(sq) ?? false) ||
+            (z.placeSummary?.name.toLowerCase().includes(sq) ?? false) ||
+            (z.placeSummary?.localityLabel?.toLowerCase().includes(sq) ?? false) ||
+            (z.placeSummary?.regionLabel?.toLowerCase().includes(sq) ?? false)
         )
       : zonePanelList;
     const questsForExplore = sq
@@ -2053,7 +2145,7 @@ export function QuestLayerPage({
           (q) =>
             q.title.toLowerCase().includes(sq) ||
             q.description.toLowerCase().includes(sq) ||
-            (zonesEnriched.find((z) => z.zoneId === q.zoneId)?.name.toLowerCase().includes(sq) ?? false)
+            (exploreZones.find((z) => z.zoneId === q.zoneId)?.name.toLowerCase().includes(sq) ?? false)
         )
       : questPanelList;
 
@@ -2224,20 +2316,30 @@ export function QuestLayerPage({
                 No places match. Adjust filters or search.
               </p>
             ) : null}
-            {zonesForExplore.map((zone) => {
-              const standardCount = zone.quests.filter((q) => q.questCategory === "standard").length;
-              const moneyCount = zone.quests.filter((q) => q.questCategory === "money").length;
-              const totalXp = zone.quests.reduce((sum, q) => sum + q.xpReward, 0);
+            {zonesForExplore.map((zone: ZoneSummary) => {
+              const standardCount = zone.quests.filter((q: QuestSummary) => q.questCategory === "standard").length;
+              const moneyCount = zone.quests.filter((q: QuestSummary) => q.questCategory === "money").length;
+              const totalXp = zone.quests.reduce((sum: number, q: QuestSummary) => sum + q.xpReward, 0);
+              const questCount = zone.activeQuestCount ?? zone.quests.length;
               const timeLabel = zone.isTemporary
                 ? zone.lifecycle === "scheduled"
-                  ? `Starts ${formatDuration(zone.startsInSeconds)}`
+                  ? zone.startsInSeconds != null
+                    ? `Starts ${formatDuration(zone.startsInSeconds)}`
+                    : zone.activeFrom
+                      ? `Starts ${formatTimestamp(zone.activeFrom)}`
+                      : "Starts soon"
                   : zone.lifecycle === "expired"
                     ? "Ended"
                     : zone.endsInSeconds != null
                       ? `${formatDuration(zone.endsInSeconds)} left`
                       : "Live now"
                 : null;
-              const district = zone.district ?? zone.eventTag;
+              const district =
+                zone.placeSummary?.name ??
+                ([zone.placeSummary?.localityLabel, zone.placeSummary?.regionLabel]
+                  .filter(Boolean)
+                  .join(" · ") ||
+                  (zone.district ?? zone.eventTag));
               const cover = zoneCoverPlaceholderUrl(zone.zoneId);
               const statusLabel =
                 zone.status === "inside"
@@ -2293,7 +2395,7 @@ export function QuestLayerPage({
                       </p>
                       <div className="flex flex-wrap gap-1">
                         <span className="rounded-md bg-[color:var(--quest-sheet-inner-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[color:var(--quest-text)]">
-                          {zone.quests.length}q
+                          {questCount}q
                         </span>
                         <span className="rounded-md bg-[color:var(--quest-accent-muted)] px-1.5 py-0.5 text-[9px] font-bold text-[color:var(--quest-accent)]">
                           {totalXp} XP
@@ -2306,6 +2408,16 @@ export function QuestLayerPage({
                         {moneyCount > 0 ? (
                           <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
                             ${moneyCount}
+                          </span>
+                        ) : null}
+                        {(zone.visibleEncounterCount ?? 0) > 0 ? (
+                          <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-rose-200">
+                            {zone.visibleEncounterCount} encounters
+                          </span>
+                        ) : null}
+                        {zone.runtimeAvailabilityState === "gated" ? (
+                          <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                            Gated
                           </span>
                         ) : null}
                         {timeLabel ? (
@@ -2352,7 +2464,7 @@ export function QuestLayerPage({
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1">
                       <span className="rounded bg-[color:var(--quest-sheet-inner-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[color:var(--quest-text)]">
-                        {zone.quests.length} quests
+                        {questCount} quests
                       </span>
                       <span className="rounded bg-[color:var(--quest-accent-muted)]/80 px-1.5 py-0.5 text-[9px] font-bold text-[color:var(--quest-accent)]">
                         +{totalXp} XP
@@ -2363,6 +2475,16 @@ export function QuestLayerPage({
                       {moneyCount > 0 ? (
                         <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200/90">
                           {moneyCount} $
+                        </span>
+                      ) : null}
+                      {(zone.visibleEncounterCount ?? 0) > 0 ? (
+                        <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[9px] font-semibold text-rose-200/90">
+                          {zone.visibleEncounterCount} encounters
+                        </span>
+                      ) : null}
+                      {zone.runtimeAvailabilityState === "gated" ? (
+                        <span className="rounded bg-amber-500/12 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200/90">
+                          Gated
                         </span>
                       ) : null}
                     </div>
@@ -2521,13 +2643,14 @@ export function QuestLayerPage({
             ) : (
               questsForExplore.map((quest) => {
                 const thumb = quest.imageUrl ?? questThumbPlaceholderUrl(quest.questId);
-                const z = zonesEnriched.find((zz) => zz.zoneId === quest.zoneId);
+                const z = exploreZones.find((zz) => zz.zoneId === quest.zoneId);
                 const zname = z?.name ?? "Zone";
+                const placeLabel = quest.placeSummary?.name ?? null;
                 const ghostQuest = ghostCompatibilityByQuestId[quest.questId];
                 const isWorldPin = standaloneQuestIds.has(quest.questId);
                 const qDist = isWorldPin
-                  ? questPinDistanceMeters.get(quest.questId)
-                  : z?.distanceMeters;
+                  ? quest.runtimeDistanceMeters ?? questPinDistanceMeters.get(quest.questId)
+                  : quest.runtimeDistanceMeters ?? z?.distanceMeters;
                 const conf = confirmationShort[quest.requiredConfirmation];
                 return (
                   <button
@@ -2572,6 +2695,7 @@ export function QuestLayerPage({
                       </div>
                       <p className="mt-0.5 line-clamp-1 text-left text-[10px] text-[color:var(--quest-muted)]">
                         {zname}
+                        {placeLabel ? ` · ${placeLabel}` : ""}
                         {isWorldPin ? " · World pin" : ""}
                         {qDist != null ? ` · ${formatMeters(qDist)}` : ""}
                       </p>
@@ -2584,6 +2708,26 @@ export function QuestLayerPage({
                         <span className="rounded bg-[color:var(--quest-sheet-inner-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[color:var(--quest-muted)]">
                           {conf}
                         </span>
+                        {quest.autoCompletableNow ? (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300">
+                            Auto now
+                          </span>
+                        ) : null}
+                        {quest.isRepeatable ? (
+                          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-violet-200">
+                            Repeatable
+                          </span>
+                        ) : null}
+                        {quest.runtimeProgressState === "cooldown_active" ? (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200">
+                            Cooldown
+                          </span>
+                        ) : null}
+                        {quest.runtimeAvailabilityState === "gated" ? (
+                          <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-rose-200">
+                            Gated
+                          </span>
+                        ) : null}
                         {quest.questCategory === "money" ? (
                           <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
                             {formatUsd(quest.resolvedRewardUsd)}
@@ -2612,6 +2756,13 @@ export function QuestLayerPage({
 
   function renderZoneLocationProfile() {
     if (!selectedZone) return null;
+    const selectedPlace =
+      selectedPlaceDetail ??
+      selectedZone.placeSummary ??
+      (selectedZone.placeRef ? placeSummaryById.get(selectedZone.placeRef.entityId) ?? null : null);
+    const encounterCount = selectedZone.visibleEncounterCount ?? selectedZoneEncounters.length;
+    const placeLabel = [selectedPlace?.localityLabel, selectedPlace?.regionLabel].filter(Boolean).join(" · ");
+    const socialOverlay = selectedPlace?.socialMeta.overlay;
     return (
       <PanelFrame hideHeader bare>
         <div className="mb-2 flex flex-wrap items-start justify-between gap-2 border-b border-[color:var(--quest-border)]/40 pb-2">
@@ -2620,8 +2771,12 @@ export function QuestLayerPage({
               {selectedZone.name}
             </h2>
             <p className="mt-0.5 text-xs text-[color:var(--quest-muted)]">
-              {selectedZone.radius} m · {formatMeters(activeDistance)} · {selectedZone.quests.length} quests
+              {selectedZone.radius} m · {formatMeters(activeDistance)} · {selectedZone.activeQuestCount ?? selectedZone.quests.length} quests
+              {encounterCount > 0 ? ` · ${encounterCount} encounters` : ""}
             </p>
+            {placeLabel ? (
+              <p className="mt-1 text-[11px] text-[color:var(--quest-muted)]">{placeLabel}</p>
+            ) : null}
           </div>
           <button
             type="button"
@@ -2651,6 +2806,15 @@ export function QuestLayerPage({
           />
         </div>
 
+        {selectedZone.runtimeAvailabilityState === "gated" && selectedZone.gating?.isGated ? (
+          <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-[color:var(--quest-text)]">
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-amber-200">Zone gating</p>
+            <p className="mt-1 text-sm text-[color:var(--quest-text)]">
+              {selectedZone.gating.unlockHint ?? "This zone is currently gated for the active player context."}
+            </p>
+          </div>
+        ) : null}
+
         {selectedZone.isTemporary ? (
           <div className="mt-3 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-[color:var(--quest-text)]">
             <p className="text-xs uppercase tracking-[0.24em] text-cyan/70">
@@ -2658,13 +2822,62 @@ export function QuestLayerPage({
             </p>
             <p className="mt-2 text-sm text-[color:var(--quest-text)]">
               {selectedZone.lifecycle === "scheduled"
-                ? `Starts in ${formatDuration(selectedZone.startsInSeconds)}`
+                ? selectedZone.startsInSeconds != null
+                  ? `Starts in ${formatDuration(selectedZone.startsInSeconds)}`
+                  : selectedZone.activeFrom
+                    ? `Starts ${formatTimestamp(selectedZone.activeFrom)}`
+                    : "This event starts soon."
                 : selectedZone.lifecycle === "expired"
                   ? "This event window has expired."
                   : selectedZone.endsInSeconds !== null
                     ? `Ends in ${formatDuration(selectedZone.endsInSeconds)}`
                     : "Event is currently active."}
             </p>
+          </div>
+        ) : null}
+
+        {selectedPlace ? (
+          <div className="mt-3 rounded-xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[color:var(--quest-muted)]">
+                  Linked place
+                </p>
+                <p className="mt-1 text-sm font-semibold text-[color:var(--quest-text)]">
+                  {selectedPlace.name}
+                </p>
+                {placeLabel ? (
+                  <p className="mt-1 text-xs text-[color:var(--quest-muted)]">{placeLabel}</p>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                <span className="rounded-full bg-[color:var(--quest-sheet-inner-bg)] px-2 py-0.5 text-[10px] font-medium text-[color:var(--quest-muted)]">
+                  {selectedPlace.placeKind}
+                </span>
+                {selectedPlace.socialMeta.followable.enabled ? (
+                  <span className="rounded-full bg-[color:var(--quest-accent-muted)] px-2 py-0.5 text-[10px] font-semibold text-[color:var(--quest-accent)]">
+                    Followable
+                  </span>
+                ) : null}
+                {socialOverlay?.hasExternalFeed ? (
+                  <span className="rounded-full bg-cyan/12 px-2 py-0.5 text-[10px] font-semibold text-cyan">
+                    Live feed
+                  </span>
+                ) : null}
+              </div>
+            </div>
+            {selectedPlaceDetail?.description ? (
+              <p className="mt-2 text-sm leading-6 text-[color:var(--quest-muted)]">
+                {selectedPlaceDetail.description}
+              </p>
+            ) : null}
+            {(socialOverlay?.followerCount ?? socialOverlay?.postCount ?? socialOverlay?.collectionCount) != null ? (
+              <p className="mt-2 text-xs text-[color:var(--quest-muted)]">
+                {socialOverlay?.followerCount != null ? `${socialOverlay.followerCount} followers` : "Followers n/a"}
+                {socialOverlay?.postCount != null ? ` · ${socialOverlay.postCount} posts` : ""}
+                {socialOverlay?.collectionCount != null ? ` · ${socialOverlay.collectionCount} collections` : ""}
+              </p>
+            ) : null}
           </div>
         ) : null}
 
@@ -2681,6 +2894,51 @@ export function QuestLayerPage({
               Ritual nodes: {(ghostState.ritualNodes.data ?? []).filter((node) => node.zoneId === selectedZone.zoneId).length}
               {" "}· Lore pings: {(ghostState.lore.data ?? []).filter((fragment) => fragment.zoneId === selectedZone.zoneId).length}
             </p>
+          </div>
+        ) : null}
+
+        {selectedZoneEncounters.length ? (
+          <div className="mt-3 rounded-xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-[color:var(--quest-text)]">Live encounters</p>
+              <span className="rounded-full bg-[color:var(--quest-sheet-inner-bg)] px-2 py-0.5 text-[10px] font-semibold text-[color:var(--quest-muted)]">
+                {selectedZoneEncounters.length}
+              </span>
+            </div>
+            <div className="mt-3 space-y-2">
+              {selectedZoneEncounters.slice(0, 3).map((encounter: EncounterSummary) => (
+                <button
+                  key={encounter.encounterId}
+                  type="button"
+                  onClick={() => openEncounter(encounter.encounterId)}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[color:var(--quest-sheet-card-border)]/70 bg-[color:var(--quest-sheet-inner-bg)] px-3 py-2"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-[color:var(--quest-text)]">
+                      {encounter.encounterKind} {encounter.difficultyLabel ? `· ${encounter.difficultyLabel}` : ""}
+                    </p>
+                    <p className="mt-1 text-[11px] text-[color:var(--quest-muted)]">
+                      {encounter.visibilityState}
+                      {encounter.distanceMeters != null ? ` · ${formatMeters(encounter.distanceMeters)}` : ""}
+                    </p>
+                  </div>
+                  <span
+                    className={clsx(
+                      "rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                      encounter.engageable
+                        ? "bg-emerald-500/12 text-emerald-300"
+                        : "bg-[color:var(--quest-panel-muted)] text-[color:var(--quest-muted)]"
+                    )}
+                  >
+                    {encounter.cooldownUntilAt
+                      ? "Cooldown"
+                      : encounter.engageable
+                        ? "Engageable"
+                        : "Visible"}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -2732,7 +2990,7 @@ export function QuestLayerPage({
             defaultOpen
           >
             <div className="flex flex-wrap gap-1.5">
-              {selectedZone.lootTable.map((item) => (
+              {selectedZone.lootTable.map((item: string) => (
                 <span key={item} className="text-xs text-[color:var(--quest-muted)]">
                   {item}
                 </span>
@@ -3033,7 +3291,10 @@ export function QuestLayerPage({
                     key={quest.questId}
                     type="button"
                     onClick={() => {
-                      setSelectedZoneId(quest.zoneId);
+                      selection.selectZone(quest.zoneId, {
+                        fromExplore: false,
+                        placeId: quest.placeRef?.entityId ?? quest.placeSummary?.placeId ?? null
+                      });
                       openQuest(quest.questId);
                     }}
                     className="flex w-full items-center justify-between gap-2 rounded-xl border border-[color:var(--quest-sheet-card-border)] bg-[color:var(--quest-sheet-card-bg)] px-3 py-3 text-left shadow-[var(--quest-sheet-shadow)] transition hover:border-[color:var(--quest-accent-muted)]"
@@ -3975,8 +4236,10 @@ export function QuestLayerPage({
         }}
         onSelectQuestPin={(questId, zoneId) => {
           startUiTransition(() => {
-            setSelectedQuestId(questId);
-            setSelectedZoneId(zoneId);
+            selection.selectQuest(questId, {
+              zoneId,
+              placeId: null
+            });
             ghostState.clearSelectedPoi();
             setActivePanel("quest");
             setPanelOpen(true);
@@ -4569,7 +4832,53 @@ export function QuestLayerPage({
         </div>
       ) : null}
 
-      {ghostState.isGhostLayerActive && selectedGhostPoi && !selectedQuestId ? (
+      {selectedEncounterId ? (
+        <div
+          className="pointer-events-auto fixed inset-0 z-[58] flex items-end justify-center sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Encounter detail"
+        >
+          <button
+            type="button"
+            aria-label="Close encounter"
+            className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+            onClick={closeEncounterModal}
+          />
+          <div className="relative z-[59] mb-[calc(4.5rem+env(safe-area-inset-bottom))] flex max-h-[min(85vh,820px)] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl bg-[color:var(--quest-app-bg)] shadow-2xl sm:mb-0 sm:max-h-[90vh] sm:rounded-2xl">
+            <div className="flex shrink-0 items-center justify-end border-b border-[color:var(--quest-border)]/50 px-2 py-2">
+              <button
+                type="button"
+                onClick={closeEncounterModal}
+                className="flex h-10 w-10 items-center justify-center rounded-full text-[color:var(--quest-muted)] hover:bg-white/10 hover:text-[color:var(--quest-text)]"
+                aria-label="Close"
+              >
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            <div className="quest-scroll max-h-[70vh] min-h-0 flex-1 overflow-y-auto overscroll-contain sm:max-h-[80vh]">
+              {!currentEncounter ? (
+                <p className="p-6 text-center text-sm text-[color:var(--quest-muted)]">Loading encounter…</p>
+              ) : (
+                <EncounterDetailView
+                  encounter={currentEncounter}
+                  answer={encounterInteraction.answer}
+                  onAnswerChange={encounterInteraction.setAnswer}
+                  onEngage={() => void encounterInteraction.engage()}
+                  onResolve={() => void encounterInteraction.resolve()}
+                  isBusy={encounterInteraction.isBusy}
+                  canEngage={encounterInteraction.canEngage}
+                  canResolve={encounterInteraction.canResolve}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {ghostState.isGhostLayerActive && selectedGhostPoi && !selectedQuestId && !selectedEncounterId ? (
         <GhostPoiSheet
           poi={selectedGhostPoi}
           identity={ghostState.identity.data}

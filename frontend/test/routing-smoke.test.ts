@@ -23,6 +23,7 @@ test("standalone quest detail route remains present for deep links", () => {
   const source = readPage("frontend/src/pages/quest/[questId].tsx");
 
   assert.match(source, /export default function QuestDetailPage/);
+  assert.match(source, /fetchV2QuestDetail\(/);
   assert.match(source, /apiRequest<QuestDetailsResponse>/);
   assert.match(source, /layer_id: layerId/);
   assert.match(source, /sanitizeSelectableLayerId/);

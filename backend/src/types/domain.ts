@@ -132,6 +132,33 @@ export interface PlaceSummary {
   createdAt: string;
 }
 
+export interface RouteCheckpointSummary {
+  checkpointId: string;
+  routeId: string;
+  checkpointOrder: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  placeId?: string | null;
+  zoneId?: string | null;
+  createdAt: string;
+}
+
+export interface RouteSummary {
+  routeId: string;
+  layerId: string;
+  placeId?: string | null;
+  zoneId?: string | null;
+  name: string;
+  slug: string;
+  routeKind: "linear" | "loop" | "tour";
+  estimatedDurationMin: number | null;
+  isEnabled: boolean;
+  createdAt: string;
+  checkpoints: RouteCheckpointSummary[];
+}
+
 export interface ReviewRecord {
   reviewId: string;
   questId: string | null;

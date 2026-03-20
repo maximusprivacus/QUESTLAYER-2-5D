@@ -71,6 +71,17 @@ CREATE TABLE IF NOT EXISTS external_place_overlay_snapshots (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS external_place_overlay_refresh_checkpoints (
+  source_name TEXT PRIMARY KEY,
+  last_successful_max_updated_at TIMESTAMPTZ,
+  last_refresh_attempted_at TIMESTAMPTZ,
+  last_refresh_completed_at TIMESTAMPTZ,
+  last_generated_at TIMESTAMPTZ,
+  last_result_status TEXT
+    CHECK (last_result_status IS NULL OR last_result_status IN ('success', 'partial', 'failed')),
+  last_error TEXT
+);
+
 CREATE TABLE IF NOT EXISTS zones (
   zone_id UUID PRIMARY KEY,
   layer_id TEXT NOT NULL DEFAULT 'core' REFERENCES layers(layer_id) ON DELETE CASCADE,
@@ -108,6 +119,59 @@ ALTER TABLE zones ADD COLUMN IF NOT EXISTS is_temporary BOOLEAN NOT NULL DEFAULT
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS active_from TIMESTAMPTZ;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS active_until TIMESTAMPTZ;
 ALTER TABLE zones ADD COLUMN IF NOT EXISTS event_tag TEXT;
+
+CREATE TABLE IF NOT EXISTS routes (
+  route_id UUID PRIMARY KEY,
+  layer_id TEXT NOT NULL DEFAULT 'core' REFERENCES layers(layer_id) ON DELETE CASCADE,
+  place_id UUID REFERENCES places(place_id) ON DELETE SET NULL,
+  zone_id UUID REFERENCES zones(zone_id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  route_kind TEXT NOT NULL CHECK (route_kind IN ('linear', 'loop', 'tour')),
+  estimated_duration_min INTEGER CHECK (estimated_duration_min IS NULL OR estimated_duration_min > 0),
+  is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS route_checkpoints (
+  checkpoint_id UUID PRIMARY KEY,
+  route_id UUID NOT NULL REFERENCES routes(route_id) ON DELETE CASCADE,
+  checkpoint_order INTEGER NOT NULL CHECK (checkpoint_order > 0),
+  name TEXT NOT NULL,
+  latitude DOUBLE PRECISION NOT NULL,
+  longitude DOUBLE PRECISION NOT NULL,
+  radius_meters INTEGER NOT NULL DEFAULT 35 CHECK (radius_meters BETWEEN 5 AND 500),
+  place_id UUID REFERENCES places(place_id) ON DELETE SET NULL,
+  zone_id UUID REFERENCES zones(zone_id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (route_id, checkpoint_order)
+);
+
+CREATE TABLE IF NOT EXISTS route_progress (
+  route_progress_id UUID PRIMARY KEY,
+  route_id UUID NOT NULL REFERENCES routes(route_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'idle'
+    CHECK (status IN ('idle', 'active', 'completed', 'abandoned', 'invalidated')),
+  completed_checkpoint_count INTEGER NOT NULL DEFAULT 0 CHECK (completed_checkpoint_count >= 0),
+  active_checkpoint_id UUID REFERENCES route_checkpoints(checkpoint_id) ON DELETE SET NULL,
+  started_at TIMESTAMPTZ,
+  last_checkpoint_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (route_id, wallet_address)
+);
+
+CREATE TABLE IF NOT EXISTS route_checkpoint_reaches (
+  route_checkpoint_reach_id UUID PRIMARY KEY,
+  route_id UUID NOT NULL REFERENCES routes(route_id) ON DELETE CASCADE,
+  checkpoint_id UUID NOT NULL REFERENCES route_checkpoints(checkpoint_id) ON DELETE CASCADE,
+  wallet_address TEXT NOT NULL REFERENCES user_profiles(wallet_address) ON DELETE CASCADE,
+  checkpoint_order INTEGER NOT NULL CHECK (checkpoint_order > 0),
+  reached_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (route_id, checkpoint_id, wallet_address)
+);
 
 CREATE TABLE IF NOT EXISTS quests (
   quest_id UUID PRIMARY KEY,

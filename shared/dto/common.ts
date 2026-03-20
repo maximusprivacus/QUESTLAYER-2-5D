@@ -10,6 +10,7 @@ export interface EntityRefDTO {
     | "zone"
     | "quest"
     | "route"
+    | "route_checkpoint"
     | "encounter"
     | "grid_cell"
     | "profile"

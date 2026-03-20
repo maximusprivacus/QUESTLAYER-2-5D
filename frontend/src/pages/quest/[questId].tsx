@@ -5,8 +5,13 @@ import { useCallback, useEffect, useState } from "react";
 import { QuestDetailView } from "../../components/QuestDetailView";
 import { sanitizeSelectableLayerId } from "../../components/questLayerGuards";
 import { ScreenLayout } from "../../components/ScreenLayout";
+import {
+  adaptV2QuestDetailToLegacyQuest,
+  adaptV2ZoneDetailToLegacyZoneDetails
+} from "../../game/v2ContentAdapters";
 import type { QuestDetailsResponse, ZoneDetails } from "../../game/types";
 import { GHOST_FEATURE_FLAGS } from "../../layers/ghost/featureFlags";
+import { fetchV2QuestDetail, fetchV2ZoneDetail } from "../../runtime/v2ContentApi";
 import { apiRequest } from "../../utils/api";
 
 function buildQuery(params: Record<string, string | undefined>) {
@@ -45,24 +50,77 @@ export default function QuestDetailPage() {
     let cancelled = false;
     setLoading(true);
     setError(null);
+    const resolvedQuestId = questId;
     const query = buildQuery({
       wallet_address: wallet ?? undefined,
       layer_id: layerId
     });
-    apiRequest<QuestDetailsResponse>(`/zones/quest/${questId}${query}`)
-      .then((res) => {
-        if (!cancelled) {
-          setData(res);
+    const legacyQuestRequest = apiRequest<QuestDetailsResponse>(`/zones/quest/${resolvedQuestId}${query}`).catch(
+      (error) => {
+        if (cancelled) {
+          throw error;
         }
-      })
-      .catch((err) => {
-        if (!cancelled) {
+        return null;
+      }
+    );
+
+    async function run() {
+      try {
+        const v2Quest = await fetchV2QuestDetail(resolvedQuestId, {
+          walletAddress: wallet ?? undefined,
+          layerId
+        });
+        const legacyQuest = await legacyQuestRequest;
+        const zoneId = v2Quest.quest.zoneRef?.entityId ?? legacyQuest?.zone.zoneId ?? null;
+        if (!zoneId) {
+          throw new Error("Quest zone not found.");
+        }
+
+        let adaptedZone = legacyQuest?.zone ?? null;
+        try {
+          const v2Zone = await fetchV2ZoneDetail(zoneId, {
+            walletAddress: wallet ?? undefined,
+            layerId
+          });
+          adaptedZone = adaptV2ZoneDetailToLegacyZoneDetails({
+            zone: v2Zone.zone,
+            fallback: adaptedZone,
+            reviews: [],
+            reviewStats: adaptedZone
+              ? {
+                  averageRating: 0,
+                  reviewCount: 0
+                }
+              : undefined
+          });
+        } catch {
+          // zone fallback stays legacy-only when v2 zone detail is unavailable
+        }
+
+        if (!adaptedZone) {
+          throw new Error("Quest zone could not be loaded.");
+        }
+
+        setData({
+          quest: adaptV2QuestDetailToLegacyQuest(v2Quest.quest, legacyQuest?.quest ?? null),
+          zone: adaptedZone
+        });
+      } catch (err) {
+        const legacyQuest = await legacyQuestRequest;
+        if (!cancelled && legacyQuest) {
+          setData(legacyQuest);
+          setError(null);
+        } else if (!cancelled) {
           setError(err instanceof Error ? err.message : "Failed to load quest.");
         }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void run();
     return () => {
       cancelled = true;
     };
@@ -71,16 +129,40 @@ export default function QuestDetailPage() {
   useEffect(() => {
     if (!data?.zone?.zoneId) return;
     let cancelled = false;
-    apiRequest<ZoneDetails>(
-      `/zones/${data.zone.zoneId}${buildQuery({
+    const zoneId = data.zone.zoneId;
+    const fallbackZone = data.zone;
+    const legacyZoneRequest = apiRequest<ZoneDetails>(
+      `/zones/${zoneId}${buildQuery({
         wallet_address: wallet ?? undefined,
         layer_id: layerId
       })}`
-    )
-      .then((zd) => {
-        if (!cancelled) setZoneDetails(zd);
-      })
-      .catch(() => {});
+    ).catch(() => null);
+
+    async function run() {
+      const legacyZone = await legacyZoneRequest;
+      try {
+        const v2Zone = await fetchV2ZoneDetail(zoneId, {
+          walletAddress: wallet ?? undefined,
+          layerId
+        });
+        if (!cancelled) {
+          setZoneDetails(
+            adaptV2ZoneDetailToLegacyZoneDetails({
+              zone: v2Zone.zone,
+              fallback: fallbackZone,
+              reviews: legacyZone?.reviews,
+              reviewStats: legacyZone?.reviewStats
+            })
+          );
+        }
+      } catch {
+        if (!cancelled && legacyZone) {
+          setZoneDetails(legacyZone);
+        }
+      }
+    }
+
+    void run();
     return () => {
       cancelled = true;
     };

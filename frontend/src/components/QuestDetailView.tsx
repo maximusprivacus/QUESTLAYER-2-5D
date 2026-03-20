@@ -107,6 +107,26 @@ export function QuestDetailView({
 
       <div className="flex flex-col gap-3 px-4 pb-4 pt-2 sm:px-5">
         <div className="flex flex-wrap gap-1.5">
+          {quest.runtimeAvailabilityState === "gated" ? (
+            <span className="rounded-full border border-rose-400/30 bg-rose-400/10 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+              Gated
+            </span>
+          ) : null}
+          {quest.runtimeProgressState === "cooldown_active" ? (
+            <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+              Cooldown
+            </span>
+          ) : null}
+          {quest.isRepeatable ? (
+            <span className="rounded-full border border-violet-400/30 bg-violet-400/10 px-2 py-0.5 text-[10px] font-medium text-violet-200">
+              Repeatable
+            </span>
+          ) : null}
+          {quest.autoCompletableNow ? (
+            <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+              Auto-ready
+            </span>
+          ) : null}
           {zone.sizeTier ? (
             <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[color:var(--quest-text)]">
               Tier {zone.sizeTier}
@@ -159,6 +179,12 @@ export function QuestDetailView({
               <span className="text-[color:var(--quest-muted)]">Creator · </span>
               {quest.creatorNickname ?? "Unknown"} · {formatTimestamp(quest.createdAt)}
             </p>
+            {quest.placeSummary ? (
+              <p className="text-xs text-[color:var(--quest-muted)]">
+                Place · {quest.placeSummary.name}
+                {quest.placeSummary.localityLabel ? ` · ${quest.placeSummary.localityLabel}` : ""}
+              </p>
+            ) : null}
             <div className="grid grid-cols-3 gap-3">
               <StatChip label="XP" value={quest.xpReward} accent="cyan" />
               <StatChip label="Confirm" value={quest.requiredConfirmation} accent="amber" />
@@ -234,6 +260,11 @@ export function QuestDetailView({
                 Ghost advisory: {ghostCompatibility.gateReason}
               </div>
             ) : null}
+            {quest.gating?.isGated ? (
+              <div className="rounded-2xl border border-amber-300/25 bg-amber-300/10 p-4 text-sm text-amber-100">
+                {quest.gating.unlockHint ?? "This quest is currently gated for the active traveler context."}
+              </div>
+            ) : null}
             {!zone.isLive && (
               <div className="rounded-2xl border border-rose-300/35 bg-rose-300/10 p-4 text-sm text-rose-200">
                 {zone.lifecycle === "scheduled"
@@ -241,6 +272,11 @@ export function QuestDetailView({
                   : "This zone has expired."}
               </div>
             )}
+            {quest.runtimeProgressState === "cooldown_active" && quest.cooldownUntilAt ? (
+              <div className="rounded-2xl border border-violet-300/25 bg-violet-300/10 p-4 text-sm text-violet-100">
+                This repeatable quest is cooling down until {formatTimestamp(quest.cooldownUntilAt)}.
+              </div>
+            ) : null}
             {quest.requiredConfirmation === "QUESTION" && onQuestionAnswerChange && (
               <div className="space-y-2">
                 <p className="text-sm text-[color:var(--quest-text)]">

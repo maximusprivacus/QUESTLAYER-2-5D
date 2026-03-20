@@ -1,40 +1,138 @@
-// ---------------------------------------------------------------------------
-// useSelectionState – tracks which entity the player has selected/focused.
-//
-// This is a lightweight state holder that will eventually drive panel/drawer
-// ownership.  For Milestone 1 it simply records the selected entity ref and
-// allows clearing it.
-// ---------------------------------------------------------------------------
+import { useCallback, useMemo, useState } from "react";
 
-import { useCallback, useState } from "react";
-import type { EntityRefDTO } from "../../../shared/dto";
+interface SelectZoneOptions {
+  fromExplore?: boolean;
+  placeId?: string | null;
+}
+
+interface SelectQuestOptions {
+  zoneId?: string | null;
+  placeId?: string | null;
+}
+
+interface SelectEncounterOptions {
+  zoneId?: string | null;
+  placeId?: string | null;
+}
 
 export interface SelectionState {
-  /** Currently tapped/clicked entity on the map or list. */
-  selectedRef: EntityRefDTO | null;
-  /** Entity the UI has expanded into a detail view. */
-  focusedRef: EntityRefDTO | null;
-  select: (ref: EntityRefDTO | null) => void;
-  focus: (ref: EntityRefDTO | null) => void;
-  clearAll: () => void;
+  selectedZoneId: string | null;
+  selectedQuestId: string | null;
+  selectedEncounterId: string | null;
+  selectedPlaceId: string | null;
+  zoneOpenedFromExplore: boolean;
+  selectZone: (zoneId: string | null, options?: SelectZoneOptions) => void;
+  selectQuest: (questId: string | null, options?: SelectQuestOptions) => void;
+  selectEncounter: (encounterId: string | null, options?: SelectEncounterOptions) => void;
+  selectPlace: (placeId: string | null) => void;
+  clearQuestSelection: () => void;
+  clearEncounterSelection: () => void;
+  clearZoneSelection: () => void;
+  clearAllSelections: () => void;
+  backFromExploreZoneDetail: () => void;
 }
 
 export function useSelectionState(): SelectionState {
-  const [selectedRef, setSelectedRef] = useState<EntityRefDTO | null>(null);
-  const [focusedRef, setFocusedRef] = useState<EntityRefDTO | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
+  const [selectedQuestId, setSelectedQuestId] = useState<string | null>(null);
+  const [selectedEncounterId, setSelectedEncounterId] = useState<string | null>(null);
+  const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(null);
+  const [zoneOpenedFromExplore, setZoneOpenedFromExplore] = useState(false);
 
-  const select = useCallback((ref: EntityRefDTO | null) => {
-    setSelectedRef(ref);
+  const selectZone = useCallback((zoneId: string | null, options?: SelectZoneOptions) => {
+    setSelectedZoneId(zoneId);
+    setSelectedQuestId(null);
+    setSelectedEncounterId(null);
+    setSelectedPlaceId(options?.placeId ?? null);
+    setZoneOpenedFromExplore(options?.fromExplore ?? false);
   }, []);
 
-  const focus = useCallback((ref: EntityRefDTO | null) => {
-    setFocusedRef(ref);
+  const selectQuest = useCallback((questId: string | null, options?: SelectQuestOptions) => {
+    if (options?.zoneId !== undefined) {
+      setSelectedZoneId(options.zoneId);
+    }
+    setSelectedQuestId(questId);
+    setSelectedEncounterId(null);
+    if (options?.placeId !== undefined) {
+      setSelectedPlaceId(options.placeId);
+    }
   }, []);
 
-  const clearAll = useCallback(() => {
-    setSelectedRef(null);
-    setFocusedRef(null);
+  const selectEncounter = useCallback((encounterId: string | null, options?: SelectEncounterOptions) => {
+    if (options?.zoneId !== undefined) {
+      setSelectedZoneId(options.zoneId);
+    }
+    setSelectedEncounterId(encounterId);
+    setSelectedQuestId(null);
+    if (options?.placeId !== undefined) {
+      setSelectedPlaceId(options.placeId);
+    }
   }, []);
 
-  return { selectedRef, focusedRef, select, focus, clearAll };
+  const selectPlace = useCallback((placeId: string | null) => {
+    setSelectedPlaceId(placeId);
+  }, []);
+
+  const clearQuestSelection = useCallback(() => {
+    setSelectedQuestId(null);
+  }, []);
+
+  const clearEncounterSelection = useCallback(() => {
+    setSelectedEncounterId(null);
+  }, []);
+
+  const clearZoneSelection = useCallback(() => {
+    setSelectedZoneId(null);
+    setZoneOpenedFromExplore(false);
+  }, []);
+
+  const clearAllSelections = useCallback(() => {
+    setSelectedZoneId(null);
+    setSelectedQuestId(null);
+    setSelectedEncounterId(null);
+    setSelectedPlaceId(null);
+    setZoneOpenedFromExplore(false);
+  }, []);
+
+  const backFromExploreZoneDetail = useCallback(() => {
+    setSelectedZoneId(null);
+    setSelectedEncounterId(null);
+    setSelectedPlaceId(null);
+    setZoneOpenedFromExplore(false);
+  }, []);
+
+  return useMemo(
+    () => ({
+      selectedZoneId,
+      selectedQuestId,
+      selectedEncounterId,
+      selectedPlaceId,
+      zoneOpenedFromExplore,
+      selectZone,
+      selectQuest,
+      selectEncounter,
+      selectPlace,
+      clearQuestSelection,
+      clearEncounterSelection,
+      clearZoneSelection,
+      clearAllSelections,
+      backFromExploreZoneDetail
+    }),
+    [
+      selectedZoneId,
+      selectedQuestId,
+      selectedEncounterId,
+      selectedPlaceId,
+      zoneOpenedFromExplore,
+      selectZone,
+      selectQuest,
+      selectEncounter,
+      selectPlace,
+      clearQuestSelection,
+      clearEncounterSelection,
+      clearZoneSelection,
+      clearAllSelections,
+      backFromExploreZoneDetail
+    ]
+  );
 }

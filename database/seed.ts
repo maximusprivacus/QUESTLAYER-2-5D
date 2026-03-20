@@ -1219,6 +1219,103 @@ export function buildSeedDataset(): SeedData {
   };
 }
 
+interface RouteSeedSourceRow {
+  zone_id: string;
+  layer_id: string;
+  place_id: string | null;
+  name: string;
+  slug: string;
+  latitude: number;
+  longitude: number;
+  district: string | null;
+}
+
+interface SeedRouteRecord {
+  routeId: string;
+  layerId: string;
+  placeId: string | null;
+  zoneId: string | null;
+  name: string;
+  slug: string;
+  routeKind: "linear" | "loop" | "tour";
+  estimatedDurationMin: number | null;
+}
+
+interface SeedRouteCheckpointRecord {
+  checkpointId: string;
+  routeSlug: string;
+  checkpointOrder: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  placeId: string | null;
+  zoneId: string | null;
+}
+
+function chunkEntries<T>(items: T[], size: number) {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+function buildSeedRoutesForZoneRows(zoneRows: RouteSeedSourceRow[]) {
+  const routes: SeedRouteRecord[] = [];
+  const checkpoints: SeedRouteCheckpointRecord[] = [];
+  const routeKinds: Array<SeedRouteRecord["routeKind"]> = ["linear", "loop", "tour"];
+
+  const zonesByLayer = zoneRows.reduce<Map<string, RouteSeedSourceRow[]>>((acc, zone) => {
+    const existing = acc.get(zone.layer_id) ?? [];
+    existing.push(zone);
+    acc.set(zone.layer_id, existing);
+    return acc;
+  }, new Map());
+
+  for (const [layerId, zones] of zonesByLayer.entries()) {
+    const routeGroups = chunkEntries(zones.slice(0, 9), 3).filter((group) => group.length >= 2);
+    routeGroups.forEach((group, index) => {
+      const anchor = group[0]!;
+      const routeSlug = `${layerId}-route-${index + 1}`;
+      const routeId = randomUUID();
+      const routeKind = routeKinds[index % routeKinds.length] ?? "linear";
+      const routeLabelPrefix = layerId === "ghost" ? "Ghost" : "City";
+      const districtLabel = anchor.district ?? anchor.name;
+
+      routes.push({
+        routeId,
+        layerId,
+        placeId: anchor.place_id,
+        zoneId: anchor.zone_id,
+        name: `${routeLabelPrefix} ${districtLabel} Route ${index + 1}`,
+        slug: routeSlug,
+        routeKind,
+        estimatedDurationMin: group.length * 8
+      });
+
+      group.forEach((zone, checkpointIndex) => {
+        checkpoints.push({
+          checkpointId: randomUUID(),
+          routeSlug,
+          checkpointOrder: checkpointIndex + 1,
+          name: zone.name,
+          latitude: zone.latitude,
+          longitude: zone.longitude,
+          radiusMeters: Math.max(25, Math.min(60, 25 + checkpointIndex * 10)),
+          placeId: zone.place_id,
+          zoneId: zone.zone_id
+        });
+      });
+    });
+  }
+
+  return {
+    routes,
+    checkpoints
+  };
+}
+
 export interface DatabaseLike {
   query: (sql: string, params?: unknown[]) => Promise<unknown>;
 }
@@ -1546,6 +1643,102 @@ export async function ensureEncounterTemplates(
   }
 }
 
+export async function ensureRoutes(db: DatabaseLike) {
+  const existingRouteCount = (await db.query(
+    `SELECT COUNT(*)::text AS count FROM routes`
+  )) as { rows: Array<{ count: string }> };
+  if (Number(existingRouteCount.rows[0]?.count ?? 0) > 0) {
+    return;
+  }
+
+  const zoneRows = (await db.query(
+    `
+      SELECT zone_id, layer_id, place_id, name, slug, latitude, longitude, district
+      FROM zones
+      WHERE place_id IS NOT NULL
+      ORDER BY layer_id ASC, created_at ASC, name ASC
+    `
+  )) as { rows: RouteSeedSourceRow[] };
+
+  const { routes, checkpoints } = buildSeedRoutesForZoneRows(zoneRows.rows);
+  for (const route of routes) {
+    const routeResult = (await db.query(
+      `
+        INSERT INTO routes (
+          route_id,
+          layer_id,
+          place_id,
+          zone_id,
+          name,
+          slug,
+          route_kind,
+          estimated_duration_min,
+          is_enabled
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE)
+        ON CONFLICT (slug) DO UPDATE
+        SET layer_id = EXCLUDED.layer_id,
+            place_id = EXCLUDED.place_id,
+            zone_id = EXCLUDED.zone_id,
+            name = EXCLUDED.name,
+            route_kind = EXCLUDED.route_kind,
+            estimated_duration_min = EXCLUDED.estimated_duration_min,
+            is_enabled = EXCLUDED.is_enabled,
+            updated_at = NOW()
+        RETURNING route_id
+      `,
+      [
+        route.routeId,
+        route.layerId,
+        route.placeId,
+        route.zoneId,
+        route.name,
+        route.slug,
+        route.routeKind,
+        route.estimatedDurationMin
+      ]
+    )) as { rows: Array<{ route_id: string }> };
+
+    const persistedRouteId = routeResult.rows[0]?.route_id ?? route.routeId;
+    for (const checkpoint of checkpoints.filter((entry) => entry.routeSlug === route.slug)) {
+      await db.query(
+        `
+          INSERT INTO route_checkpoints (
+            checkpoint_id,
+            route_id,
+            checkpoint_order,
+            name,
+            latitude,
+            longitude,
+            radius_meters,
+            place_id,
+            zone_id
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          ON CONFLICT (route_id, checkpoint_order) DO UPDATE
+          SET name = EXCLUDED.name,
+              latitude = EXCLUDED.latitude,
+              longitude = EXCLUDED.longitude,
+              radius_meters = EXCLUDED.radius_meters,
+              place_id = EXCLUDED.place_id,
+              zone_id = EXCLUDED.zone_id
+        `,
+        [
+          checkpoint.checkpointId,
+          persistedRouteId,
+          checkpoint.checkpointOrder,
+          checkpoint.name,
+          checkpoint.latitude,
+          checkpoint.longitude,
+          checkpoint.radiusMeters,
+          checkpoint.placeId,
+          checkpoint.zoneId
+        ]
+      );
+    }
+  }
+}
+
 export async function applySeedDataset(db: DatabaseLike, dataset: SeedData) {
   await db.query("BEGIN");
 
@@ -1769,6 +1962,8 @@ export async function applySeedDataset(db: DatabaseLike, dataset: SeedData) {
         ]
       );
     }
+
+    await ensureRoutes(db);
 
     await db.query("COMMIT");
   } catch (error) {

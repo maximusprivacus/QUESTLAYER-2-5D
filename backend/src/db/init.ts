@@ -7,7 +7,8 @@ import {
   buildSeedDataset,
   ensureEncounterTemplates,
   ensureBaseLayers,
-  ensurePlaces
+  ensurePlaces,
+  ensureRoutes
 } from "../../../database/seed.ts";
 import type { DatabaseAdapter } from "../types/domain.js";
 
@@ -26,4 +27,6 @@ export async function initializeDatabase(db: DatabaseAdapter) {
   if (zoneCount === 0) {
     await applySeedDataset(db, buildSeedDataset());
   }
+
+  await ensureRoutes(db);
 }

@@ -166,27 +166,6 @@ async function listPlaceCounts(
     return countsByPlaceId;
   }
 
-  const [zoneCountsResult, questCountsResult] = await Promise.all([
-    db.query<{ place_id: string; count: string | number }>(
-      `
-        SELECT place_id, COUNT(*)::int AS count
-        FROM zones
-        WHERE place_id IS NOT NULL
-        GROUP BY place_id
-      `
-    ),
-    db.query<{ place_id: string; count: string | number }>(
-      `
-        SELECT z.place_id, COUNT(*)::int AS count
-        FROM quests q
-        JOIN zones z ON z.zone_id = q.zone_id
-        WHERE z.place_id IS NOT NULL
-          AND q.is_active = TRUE
-        GROUP BY z.place_id
-      `
-    )
-  ]);
-
   for (const placeId of placeIds) {
     countsByPlaceId.set(placeId, {
       zones: 0,
@@ -194,18 +173,42 @@ async function listPlaceCounts(
     });
   }
 
-  for (const row of zoneCountsResult.rows) {
-    const placeId = String(row.place_id);
-    const entry = countsByPlaceId.get(placeId) ?? { zones: 0, quests: 0 };
-    entry.zones = Number(row.count ?? 0);
-    countsByPlaceId.set(placeId, entry);
-  }
+  const perPlaceCounts = await Promise.all(
+    placeIds.map(async (placeId) => {
+      const [zoneCountResult, questCountResult] = await Promise.all([
+        db.query<{ count: string | number }>(
+          `
+            SELECT COUNT(*)::int AS count
+            FROM zones
+            WHERE place_id = $1
+          `,
+          [placeId]
+        ),
+        db.query<{ count: string | number }>(
+          `
+            SELECT COUNT(*)::int AS count
+            FROM quests q
+            JOIN zones z ON z.zone_id = q.zone_id
+            WHERE z.place_id = $1
+              AND q.is_active = TRUE
+          `,
+          [placeId]
+        )
+      ]);
 
-  for (const row of questCountsResult.rows) {
-    const placeId = String(row.place_id);
-    const entry = countsByPlaceId.get(placeId) ?? { zones: 0, quests: 0 };
-    entry.quests = Number(row.count ?? 0);
-    countsByPlaceId.set(placeId, entry);
+      return {
+        placeId,
+        zones: Number(zoneCountResult.rows[0]?.count ?? 0),
+        quests: Number(questCountResult.rows[0]?.count ?? 0)
+      };
+    })
+  );
+
+  for (const counts of perPlaceCounts) {
+    countsByPlaceId.set(counts.placeId, {
+      zones: counts.zones,
+      quests: counts.quests
+    });
   }
 
   return countsByPlaceId;

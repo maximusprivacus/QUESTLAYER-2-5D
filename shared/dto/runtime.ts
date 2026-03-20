@@ -260,6 +260,61 @@ export interface V2QuestListResponseDTO {
   quests: QuestReadSummaryDTO[];
 }
 
+export interface RouteCheckpointSummaryDTO {
+  ref: EntityRefDTO;
+  checkpointId: string;
+  checkpointOrder: number;
+  name: string;
+  location: GeoPointDTO;
+  radiusMeters: number;
+  placeRef: EntityRefDTO | null;
+  zoneRef: EntityRefDTO | null;
+  status: "pending" | "next" | "completed";
+  distanceMeters: number | null;
+}
+
+export interface RouteReadProgressDTO {
+  progressState: "idle" | "active" | "completed" | "abandoned" | "invalidated";
+  completedCheckpointCount: number;
+  checkpointCount: number;
+  nextCheckpointRef: EntityRefDTO | null;
+  startedAt: string | null;
+  lastCheckpointAt: string | null;
+  completedAt: string | null;
+  isActiveSelected: boolean;
+}
+
+export interface RouteReadSummaryDTO {
+  ref: EntityRefDTO;
+  routeId: string;
+  layerId: string;
+  name: string;
+  slug: string;
+  routeKind: "linear" | "loop" | "tour";
+  placeRef: EntityRefDTO | null;
+  zoneRef: EntityRefDTO | null;
+  checkpointCount: number;
+  estimatedDurationMin: number | null;
+  distanceToStartMeters: number | null;
+  progress: RouteReadProgressDTO;
+  createdAt: string;
+}
+
+export interface RouteReadDetailDTO extends RouteReadSummaryDTO {
+  checkpoints: RouteCheckpointSummaryDTO[];
+}
+
+export interface V2RouteReadResponseDTO {
+  meta: ResponseMetaDTO;
+  route: RouteReadDetailDTO;
+}
+
+export interface V2RouteListResponseDTO {
+  meta: ResponseMetaDTO;
+  count: number;
+  routes: RouteReadSummaryDTO[];
+}
+
 export interface PlaceReadSummaryDTO {
   ref: EntityRefDTO;
   placeId: string;
